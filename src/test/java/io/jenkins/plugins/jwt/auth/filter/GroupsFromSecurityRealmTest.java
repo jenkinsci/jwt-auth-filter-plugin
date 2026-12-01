@@ -44,6 +44,8 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
 /**
  * Tests for {@link Issuer#isGroupsFromSecurityRealm()} with tokens shaped like Google ID tokens: they identify the
@@ -149,6 +151,66 @@ class GroupsFromSecurityRealmTest {
                 "A token without a groups claim must still give the 'authenticated' authority");
     }
 
+    @Test
+    void shouldAcceptActiveUserOfLookupRealmWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, true, true, true);
+
+        String token = googleLikeToken(KNOWN_USER, null);
+
+        assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The realm group grants Overall/Read");
+        JSONObject whoAmI = whoAmI(jenkinsRule, token);
+        assertEquals(KNOWN_USER, whoAmI.getString("name"));
+        assertTrue(authorities(whoAmI).contains(GROUP), "Authorities: " + authorities(whoAmI));
+    }
+
+    @Test
+    void shouldRejectDisabledUserWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, false, true, true);
+        assertRejected(jenkinsRule, "disabled");
+    }
+
+    @Test
+    void shouldRejectExpiredUserWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, true, false, true);
+        assertRejected(jenkinsRule, "expired");
+    }
+
+    @Test
+    void shouldRejectLockedUserWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, true, true, false);
+        assertRejected(jenkinsRule, "locked");
+    }
+
+    /**
+     * Configures a security realm that can look up the known user, with the given account status and the group.
+     */
+    private static void configureLookupRealm(
+            JenkinsRule jenkinsRule, boolean enabled, boolean accountNonExpired, boolean accountNonLocked)
+            throws Exception {
+        configure(jenkinsRule, true);
+        UserDetails details = new org.springframework.security.core.userdetails.User(
+                KNOWN_USER,
+                "",
+                enabled,
+                accountNonExpired,
+                true,
+                accountNonLocked,
+                List.of(new SimpleGrantedAuthority(GROUP)));
+        jenkinsRule.jenkins.setSecurityRealm(new LookupSecurityRealm(details));
+        User.getById(KNOWN_USER, true).save();
+    }
+
+    private static void assertRejected(JenkinsRule jenkinsRule, String status) throws Exception {
+        String token = googleLikeToken(KNOWN_USER, null);
+
+        int code = get(jenkinsRule, "api/json", token).statusCode();
+        assertTrue(code == 401 || code == 403, "A " + status + " user must not get access, got: " + code);
+        assertEquals(
+                "anonymous",
+                whoAmI(jenkinsRule, token).getString("name"),
+                "The token of a " + status + " user must be ignored");
+    }
+
     private static void configure(JenkinsRule jenkinsRule, boolean groupsFromSecurityRealm) throws Exception {
         String basePath = jenkinsRule.getURL().getPath().replaceAll("/$", "");
         Issuer issuer = new Issuer(jenkinsRule.getURL() + JwksAction.URL_NAME + "/", AUDIENCE, basePath + "/**/api/**");
@@ -235,6 +297,34 @@ class GroupsFromSecurityRealmTest {
             };
             return new SecurityComponents(manager, username -> {
                 throw new UserMayOrMayNotExistException2(username);
+            });
+        }
+
+        @TestExtension
+        public static class DescriptorImpl extends Descriptor<SecurityRealm> {}
+    }
+
+    /**
+     * A security realm that can look up one user, and gives that user a fixed account status and groups.
+     */
+    public static class LookupSecurityRealm extends SecurityRealm {
+
+        private final UserDetails details;
+
+        LookupSecurityRealm(UserDetails details) {
+            this.details = details;
+        }
+
+        @Override
+        public SecurityComponents createSecurityComponents() {
+            AuthenticationManager manager = authentication -> {
+                throw new BadCredentialsException("Log in through the browser");
+            };
+            return new SecurityComponents(manager, username -> {
+                if (details.getUsername().equals(username)) {
+                    return details;
+                }
+                throw new UsernameNotFoundException(username);
             });
         }
 
