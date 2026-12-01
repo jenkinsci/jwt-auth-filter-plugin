@@ -22,6 +22,9 @@
     <f:entry title="Groups claim" field="groupsClaim" description="JWT claim name for the groups/roles list. Defaults to 'groups' if not set.">
       <f:textbox default="groups"/>
     </f:entry>
+    <f:entry field="groupsFromSecurityRealm">
+      <f:checkbox title="Get the groups from the security realm"/>
+    </f:entry>
   </f:advanced>
   <f:advanced title="Path Testing">
     <f:entry title="Test path" field="testPath" description="Test whether a path matches the protected paths pattern above.">

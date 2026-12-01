@@ -16,6 +16,7 @@ security:
         nameClaim: "full_name"
         emailClaim: "mail"
         groupsClaim: "roles"
+        groupsFromSecurityRealm: true
       - jwksUrl: "https://keycloak-casc-test.other.com/realms/jenkins/protocol/openid-connect/certs"
         allowedAudience: "jenkins-casc-test2"
         protectedPaths: "/**/api/**"

@@ -1,0 +1,10 @@
+<div>
+    When this option is set, the plugin gets the groups of the user from the security realm, in the same way as
+    for a request that uses an API token. It ignores the groups claim of the token. The token then only proves
+    the identity of the user.
+    <p>Use this option when the identity provider cannot put the groups in the token. For example, Google ID tokens
+        do not have a groups claim, but the SAML plugin records the groups from Google at each login.</p>
+    <p>With this option, the plugin does not create users. If Jenkins does not know the user, the plugin ignores
+        the token. With a security realm that cannot look up users (such as SAML), the groups are the ones that
+        Jenkins recorded at the last login of the user. A user that never logged in to Jenkins has no groups.</p>
+</div>

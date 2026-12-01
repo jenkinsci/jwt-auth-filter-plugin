@@ -45,6 +45,7 @@ public class Issuer implements Describable<Issuer> {
     private String nameClaim;
     private String emailClaim;
     private String groupsClaim;
+    private boolean groupsFromSecurityRealm;
 
     @DataBoundConstructor
     public Issuer() {}
@@ -132,6 +133,20 @@ public class Issuer implements Describable<Issuer> {
 
     public String getEffectiveGroupsClaim() {
         return (groupsClaim != null && !groupsClaim.trim().isEmpty()) ? groupsClaim : DEFAULT_GROUPS_CLAIM;
+    }
+
+    public boolean isGroupsFromSecurityRealm() {
+        return groupsFromSecurityRealm;
+    }
+
+    /**
+     * When true, the groups of the user come from the security realm, as for an API token, and the groups claim
+     * of the token is ignored. The token then only proves the identity of the user.
+     * @param groupsFromSecurityRealm True to take the groups from the security realm
+     */
+    @DataBoundSetter
+    public void setGroupsFromSecurityRealm(boolean groupsFromSecurityRealm) {
+        this.groupsFromSecurityRealm = groupsFromSecurityRealm;
     }
 
     /**

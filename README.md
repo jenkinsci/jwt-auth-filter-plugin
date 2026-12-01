@@ -84,6 +84,31 @@ In the Jenkins UI, `Scopes supported` is a comma-separated string (for example:
 `openid,profile,email,roles,offline_access`) and is returned as
 `"scopes_supported":[...]` in the protected resource metadata response.
 
+## Groups from the security realm
+
+Some identity providers cannot put the groups of the user in the token. For example, Google ID tokens have no groups claim.
+When Jenkins uses a security realm that records the groups at each login (such as the SAML plugin with Google), set `groupsFromSecurityRealm` on the issuer.
+The token then only proves the identity of the user, and Jenkins gets the groups of the user in the same way as for an API token:
+
+- The plugin ignores the groups claim of the token.
+- The plugin does not create users. If Jenkins does not know the user, the plugin ignores the token.
+- With a security realm that cannot look up users (such as SAML), the groups are the ones that Jenkins recorded at the last login of the user. A user that never logged in to Jenkins has no groups.
+
+For example, to accept Google ID tokens issued to one OAuth client, with the groups from the SAML login:
+
+```yaml
+security:
+  jwtBearer:
+    issuers:
+      - jwksUrl: "https://www.googleapis.com/oauth2/v3/certs"
+        allowedAudience: "<OAuth client ID>.apps.googleusercontent.com"
+        protectedPaths: "/jenkins/**/api/**"
+        usernameClaim: "email"
+        groupsFromSecurityRealm: true
+```
+
+The protected paths are matched against the full request path, so they include the context path of Jenkins (`/jenkins` in this example).
+
 For manual tests you can use following commands to request a token and use it to access the API:
 
 ```bash

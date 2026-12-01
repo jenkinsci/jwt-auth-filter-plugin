@@ -17,6 +17,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import hudson.Extension;
 import hudson.model.User;
+import hudson.security.SecurityRealm;
 import hudson.tasks.Mailer;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,8 +32,10 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import jenkins.security.SecurityListener;
 import jenkins.util.HttpServletFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +43,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
 /**
  * The request filter that validate JWT given as Bearer token
@@ -307,15 +312,23 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
                     LOG.warn("Unable to extract username from JWT token");
                     continue; // Try next issuer
                 }
-                String name = extractName(claimsSet, issuer);
-                String email = extractEmail(claimsSet, issuer);
+                Collection<GrantedAuthority> authorities;
+                if (issuer.isGroupsFromSecurityRealm()) {
+                    authorities = authoritiesFromSecurityRealm(username);
+                    if (authorities == null) {
+                        continue; // Try next issuer
+                    }
+                } else {
+                    String name = extractName(claimsSet, issuer);
+                    String email = extractEmail(claimsSet, issuer);
 
-                // Extract authorities/groups
-                Collection<GrantedAuthority> authorities = extractAuthorities(claimsSet, issuer);
+                    // Extract authorities/groups
+                    authorities = extractAuthorities(claimsSet, issuer);
+
+                    // Create or update Jenkins user
+                    ensureUserExists(username, name, email);
+                }
                 LOG.debug("Extracted username: {} with {} authorities", username, authorities.size());
-
-                // Create or update Jenkins user
-                ensureUserExists(username, name, email);
 
                 LOG.debug(
                         "JWT validation completed successfully for user: {} with issuer: {}",
@@ -413,21 +426,56 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
      */
     private Collection<GrantedAuthority> extractAuthorities(JWTClaimsSet claimsSet, Issuer issuer) {
         Set<GrantedAuthority> authorities = new HashSet<>();
+        // A token without a groups claim still identifies an authenticated user
+        authorities.add(SecurityRealm.AUTHENTICATED_AUTHORITY2);
 
-        try {
-            // Get groups
-            Object groupsClaim = claimsSet.getClaim(issuer.getEffectiveGroupsClaim());
-            @SuppressWarnings("unchecked")
-            List<String> groups = (List<String>) groupsClaim;
-            authorities.addAll(groups.stream().map(SimpleGrantedAuthority::new).collect(Collectors.toSet()));
-
-            // Always add authenticated authority
-            authorities.add(new SimpleGrantedAuthority("authenticated"));
-
-        } catch (Exception e) {
-            LOG.debug("Failed to extract authorities from JWT", e);
+        Object groupsClaim = claimsSet.getClaim(issuer.getEffectiveGroupsClaim());
+        if (groupsClaim instanceof Collection<?> groups) {
+            authorities.addAll(groups.stream()
+                    .filter(Objects::nonNull)
+                    .map(group -> new SimpleGrantedAuthority(group.toString()))
+                    .collect(Collectors.toSet()));
+        } else if (groupsClaim instanceof String group) {
+            authorities.add(new SimpleGrantedAuthority(group));
+        } else if (groupsClaim != null) {
+            LOG.debug(
+                    "Ignoring groups claim '{}' of unsupported type {}",
+                    issuer.getEffectiveGroupsClaim(),
+                    groupsClaim.getClass().getName());
         }
 
+        return authorities;
+    }
+
+    /**
+     * Gets the authorities of an existing user from the security realm, in the same way as Jenkins core does for an
+     * API token. For a security realm that cannot look up users (such as SAML), this falls back to the groups that
+     * Jenkins recorded at the last login of the user.
+     *
+     * @return the authorities, or null if the user is not known or cannot log in
+     */
+    private Collection<GrantedAuthority> authoritiesFromSecurityRealm(String username) {
+        User user = User.getById(username, false);
+        if (user == null) {
+            LOG.warn("Ignoring JWT token: user '{}' is not known to Jenkins", username);
+            return null;
+        }
+        UserDetails details;
+        try {
+            details = user.getUserDetailsForImpersonation2();
+        } catch (UsernameNotFoundException e) {
+            LOG.warn("Ignoring JWT token: the security realm does not know user '{}'", username);
+            LOG.debug("The security realm cannot load user '{}'", username, e);
+            return null;
+        }
+        if (!details.isEnabled() || !details.isAccountNonLocked() || !details.isAccountNonExpired()) {
+            LOG.warn("Ignoring JWT token: user '{}' is disabled, locked or expired", username);
+            return null;
+        }
+        SecurityListener.fireAuthenticated2(details);
+
+        Set<GrantedAuthority> authorities = new HashSet<>(details.getAuthorities());
+        authorities.add(SecurityRealm.AUTHENTICATED_AUTHORITY2);
         return authorities;
     }
 
