@@ -68,6 +68,7 @@ class JwtBearerTokenFilterConfigurationTest {
         issuer1.setNameClaim("full_name");
         issuer1.setEmailClaim("mail");
         issuer1.setGroupsClaim("roles");
+        issuer1.setGroupsFromSecurityRealm(true);
 
         Issuer issuer2 = new Issuer(
                 "https://keycloak2.example.com/realms/test/protocol/openid-connect/certs", "test-jenkins2", "/mcp/**");
@@ -94,12 +95,14 @@ class JwtBearerTokenFilterConfigurationTest {
         assertEquals("full_name", savedIssuer1.getNameClaim());
         assertEquals("mail", savedIssuer1.getEmailClaim());
         assertEquals("roles", savedIssuer1.getGroupsClaim());
+        assertTrue(savedIssuer1.isGroupsFromSecurityRealm());
 
         Issuer savedIssuer2 = savedIssuers.get(1);
         assertEquals(
                 "https://keycloak2.example.com/realms/test/protocol/openid-connect/certs", savedIssuer2.getJwksUrl());
         assertEquals("test-jenkins2", savedIssuer2.getAllowedAudience());
         assertEquals("/mcp/**", savedIssuer2.getProtectedPaths());
+        assertFalse(savedIssuer2.isGroupsFromSecurityRealm());
     }
 
     @Test

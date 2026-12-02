@@ -71,6 +71,9 @@ class ConfigurationAsCodeTest {
                 "roles",
                 issuer1.getGroupsClaim(),
                 "First issuer groups claim should be loaded from configuration-as-code.yml");
+        assertTrue(
+                issuer1.isGroupsFromSecurityRealm(),
+                "First issuer groupsFromSecurityRealm should be loaded from configuration-as-code.yml");
 
         // Verify second issuer
         Issuer issuer2 = issuers.get(1);
@@ -90,6 +93,8 @@ class ConfigurationAsCodeTest {
         assertNull(issuer2.getNameClaim(), "Second issuer name claim should be null (use default)");
         assertNull(issuer2.getEmailClaim(), "Second issuer email claim should be null (use default)");
         assertNull(issuer2.getGroupsClaim(), "Second issuer groups claim should be null (use default)");
+        assertFalse(
+                issuer2.isGroupsFromSecurityRealm(), "Second issuer groupsFromSecurityRealm should default to false");
     }
 
     @Test
