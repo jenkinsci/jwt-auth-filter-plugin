@@ -32,9 +32,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 import jenkins.security.SecurityListener;
 import jenkins.util.HttpServletFilter;
 import org.slf4j.Logger;
@@ -324,6 +322,9 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
 
                     // Extract authorities/groups
                     authorities = extractAuthorities(claimsSet, issuer);
+                    if (authorities == null) {
+                        continue; // Try next issuer
+                    }
 
                     // Create or update Jenkins user
                     ensureUserExists(username, name, email);
@@ -423,27 +424,35 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
 
     /**
      * Extracts authorities/groups from JWT claims using configured claim name.
+     *
+     * <p>The groups claim can be missing, a string (one group) or a list of strings. A token without the claim gets
+     * only the {@code authenticated} authority.
+     *
+     * @return the authorities, or null if the groups claim has an other type
      */
     private Collection<GrantedAuthority> extractAuthorities(JWTClaimsSet claimsSet, Issuer issuer) {
+        String claimName = issuer.getEffectiveGroupsClaim();
+        Object groupsClaim = claimsSet.getClaim(claimName);
         Set<GrantedAuthority> authorities = new HashSet<>();
+        if (groupsClaim instanceof String group) {
+            authorities.add(new SimpleGrantedAuthority(group));
+        } else if (groupsClaim instanceof Collection<?> groups) {
+            for (Object group : groups) {
+                if (!(group instanceof String name)) {
+                    LOG.warn("Ignoring JWT token: the groups claim '{}' has an item that is not a string", claimName);
+                    return null;
+                }
+                authorities.add(new SimpleGrantedAuthority(name));
+            }
+        } else if (groupsClaim != null) {
+            LOG.warn(
+                    "Ignoring JWT token: the groups claim '{}' is a {}, not a string or a list of strings",
+                    claimName,
+                    groupsClaim.getClass().getSimpleName());
+            return null;
+        }
         // A token without a groups claim still identifies an authenticated user
         authorities.add(SecurityRealm.AUTHENTICATED_AUTHORITY2);
-
-        Object groupsClaim = claimsSet.getClaim(issuer.getEffectiveGroupsClaim());
-        if (groupsClaim instanceof Collection<?> groups) {
-            authorities.addAll(groups.stream()
-                    .filter(Objects::nonNull)
-                    .map(group -> new SimpleGrantedAuthority(group.toString()))
-                    .collect(Collectors.toSet()));
-        } else if (groupsClaim instanceof String group) {
-            authorities.add(new SimpleGrantedAuthority(group));
-        } else if (groupsClaim != null) {
-            LOG.debug(
-                    "Ignoring groups claim '{}' of unsupported type {}",
-                    issuer.getEffectiveGroupsClaim(),
-                    groupsClaim.getClass().getName());
-        }
-
         return authorities;
     }
 

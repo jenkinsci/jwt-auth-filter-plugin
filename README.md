@@ -84,6 +84,9 @@ In the Jenkins UI, `Scopes supported` is a comma-separated string (for example:
 `openid,profile,email,roles,offline_access`) and is returned as
 `"scopes_supported":[...]` in the protected resource metadata response.
 
+The groups claim (`groupsClaim`, `groups` by default) can be missing, a string (one group) or a list of strings.
+Each token gets the `authenticated` authority. If the groups claim has an other type, or a list item is not a string, the plugin ignores the token.
+
 ## Groups from the security realm
 
 Some identity providers cannot put the groups of the user in the token. For example, Google ID tokens have no groups claim.

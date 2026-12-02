@@ -152,6 +152,72 @@ class GroupsFromSecurityRealmTest {
     }
 
     @Test
+    void shouldGrantGroupFromSingleStringClaim(JenkinsRule jenkinsRule) throws Exception {
+        configure(jenkinsRule, false);
+
+        String token = googleLikeToken(KNOWN_USER, GROUP);
+
+        assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The group grants Overall/Read");
+        List<String> authorities = authorities(whoAmI(jenkinsRule, token));
+        assertTrue(authorities.contains(GROUP), "Authorities: " + authorities);
+        assertTrue(authorities.contains("authenticated"), "Authorities: " + authorities);
+    }
+
+    @Test
+    void shouldGrantGroupsFromListClaim(JenkinsRule jenkinsRule) throws Exception {
+        configure(jenkinsRule, false);
+
+        String token = googleLikeToken(KNOWN_USER, List.of(GROUP, "other-group"));
+
+        List<String> authorities = authorities(whoAmI(jenkinsRule, token));
+        assertTrue(authorities.contains(GROUP), "Authorities: " + authorities);
+        assertTrue(authorities.contains("other-group"), "Authorities: " + authorities);
+        assertTrue(authorities.contains("authenticated"), "Authorities: " + authorities);
+    }
+
+    @Test
+    void shouldRejectNumberGroupsClaim(JenkinsRule jenkinsRule) throws Exception {
+        assertMalformedGroupsClaimRejected(jenkinsRule, 42);
+    }
+
+    @Test
+    void shouldRejectObjectGroupsClaim(JenkinsRule jenkinsRule) throws Exception {
+        assertMalformedGroupsClaimRejected(jenkinsRule, Map.of("name", GROUP));
+    }
+
+    @Test
+    void shouldRejectGroupsClaimWithItemThatIsNotString(JenkinsRule jenkinsRule) throws Exception {
+        assertMalformedGroupsClaimRejected(jenkinsRule, List.of(GROUP, 42));
+    }
+
+    @Test
+    void shouldIgnoreMalformedGroupsClaimWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+        configure(jenkinsRule, true);
+        recordLogin(KNOWN_USER, GROUP);
+
+        String token = googleLikeToken(KNOWN_USER, 42);
+
+        assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The option ignores the groups claim");
+    }
+
+    /**
+     * Without the option, a groups claim that is not a string or a list of strings refuses the token. The token does
+     * not get the 'authenticated' authority, and the filter does not create the user.
+     */
+    private static void assertMalformedGroupsClaimRejected(JenkinsRule jenkinsRule, Object groups) throws Exception {
+        configure(jenkinsRule, false);
+        jenkinsRule.jenkins.setAuthorizationStrategy(
+                new MockAuthorizationStrategy().grant(Jenkins.READ).everywhere().toAuthenticated());
+
+        String token = googleLikeToken(KNOWN_USER, groups);
+
+        int code = get(jenkinsRule, "api/json", token).statusCode();
+        assertTrue(code == 401 || code == 403, "A malformed groups claim must not give access, got: " + code);
+        assertEquals("anonymous", whoAmI(jenkinsRule, token).getString("name"));
+        assertNull(User.getById(KNOWN_USER, false), "The filter must not create the user");
+    }
+
+    @Test
     void shouldAcceptActiveUserOfLookupRealmWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
         configureLookupRealm(jenkinsRule, true, true, true);
 
@@ -235,9 +301,9 @@ class GroupsFromSecurityRealmTest {
     }
 
     /**
-     * A token with the claims of a Google ID token, and an optional groups claim.
+     * A token with the claims of a Google ID token, and an optional groups claim of any type.
      */
-    private static String googleLikeToken(String email, List<String> groups) throws JOSEException {
+    private static String googleLikeToken(String email, Object groups) throws JOSEException {
         Date now = new Date();
         JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
                 .issuer("https://accounts.google.com")
