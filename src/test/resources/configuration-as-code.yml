@@ -9,7 +9,15 @@ security:
       - path: "/me"
         authorizationServer: "https://auth2.example.com"
     issuers:
-      - jwksUrl: "https://keycloak-casc-test.example.com/realms/jenkins/protocol/openid-connect/certs"
+      - expectedIssuer: "https://keycloak-casc-test.example.com/realms/jenkins"
+        requiredScopes: "jobs.read jobs.build"
+        allowedMethods: "POST"
+        signingAlgorithm: "PS256"
+        accessTokenMarker: "token_use=access"
+        scopeClaim: "permissions"
+        allowedGroups: "builders,readers"
+        requireBearer: true
+        jwksUrl: "https://keycloak-casc-test.example.com/realms/jenkins/protocol/openid-connect/certs"
         allowedAudience: "jenkins-casc-test2"
         protectedPaths: "/mcp/**"
         usernameClaim: "sub"
@@ -17,6 +25,8 @@ security:
         emailClaim: "mail"
         groupsClaim: "roles"
         groupsFromSecurityRealm: true
-      - jwksUrl: "https://keycloak-casc-test.other.com/realms/jenkins/protocol/openid-connect/certs"
+      - expectedIssuer: "https://keycloak-casc-test.other.com/realms/jenkins"
+        requiredScopes: "jobs.read"
+        jwksUrl: "https://keycloak-casc-test.other.com/realms/jenkins/protocol/openid-connect/certs"
         allowedAudience: "jenkins-casc-test2"
         protectedPaths: "/**/api/**"

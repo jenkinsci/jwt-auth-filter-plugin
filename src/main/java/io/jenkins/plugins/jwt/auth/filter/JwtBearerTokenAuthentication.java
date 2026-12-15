@@ -1,6 +1,7 @@
 package io.jenkins.plugins.jwt.auth.filter;
 
 import java.util.Collection;
+import java.util.List;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 
@@ -15,7 +16,7 @@ public class JwtBearerTokenAuthentication implements Authentication {
 
     public JwtBearerTokenAuthentication(String principal, Collection<? extends GrantedAuthority> authorities) {
         this.principal = principal;
-        this.authorities = authorities;
+        this.authorities = List.copyOf(authorities);
         this.authenticated = true;
     }
 

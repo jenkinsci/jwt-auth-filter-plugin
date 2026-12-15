@@ -4,7 +4,6 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
 import hudson.util.FormValidation;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import jenkins.model.GlobalConfiguration;
 import jenkins.model.GlobalConfigurationCategory;
@@ -16,9 +15,6 @@ import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.verb.POST;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.util.AntPathMatcher;
 
 /**
  * Global configuration for JWT Bearer Token authentication plugin.
@@ -27,15 +23,8 @@ import org.springframework.util.AntPathMatcher;
 @Symbol("jwtBearer")
 public class JwtBearerTokenFilterConfiguration extends GlobalConfiguration {
 
-    /**
-     * Logger
-     */
-    private static final Logger LOG = LoggerFactory.getLogger(JwtBearerTokenFilterConfiguration.class);
-
-    private List<Issuer> issuers;
-    private List<ProtectedResourceMetadata> protectedResources;
-    private static final AntPathMatcher ANT_MATCHER = new AntPathMatcher();
-    private static final String PATH_SEPARATOR = ",";
+    private volatile List<Issuer> issuers;
+    private volatile List<ProtectedResourceMetadata> protectedResources;
 
     @DataBoundConstructor
     public JwtBearerTokenFilterConfiguration() {
@@ -59,7 +48,7 @@ public class JwtBearerTokenFilterConfiguration extends GlobalConfiguration {
     }
 
     public List<Issuer> getIssuers() {
-        return issuers != null ? issuers : new ArrayList<>();
+        return issuers != null ? List.copyOf(issuers) : List.of();
     }
 
     @DataBoundSetter
@@ -68,7 +57,7 @@ public class JwtBearerTokenFilterConfiguration extends GlobalConfiguration {
     }
 
     public List<ProtectedResourceMetadata> getProtectedResources() {
-        return protectedResources != null ? new ArrayList<>(protectedResources) : new ArrayList<>();
+        return protectedResources != null ? List.copyOf(protectedResources) : List.of();
     }
 
     @DataBoundSetter
@@ -118,27 +107,11 @@ public class JwtBearerTokenFilterConfiguration extends GlobalConfiguration {
 
     public ProtectedResourceMetadata findProtectedResource(String requestURI, String contextPath) {
 
-        LOG.trace("Finding protected resource for request URI '{}' with context path '{}'", requestURI, contextPath);
-
-        String normalizedRequestPath = normalizePath(requestURI);
-        LOG.trace("Normalized request path '{}'", normalizedRequestPath);
-        if (isNonBlank(contextPath) && normalizedRequestPath.startsWith(contextPath)) {
-            normalizedRequestPath = normalizePath(normalizedRequestPath.substring(contextPath.length()));
+        String path = normalizePath(requestURI);
+        if (isNonBlank(contextPath) && (path.equals(contextPath) || path.startsWith(contextPath + "/"))) {
+            path = path.substring(contextPath.length());
         }
-        LOG.trace("Normalized request path '{}'", normalizedRequestPath);
-        String requestPath = normalizedRequestPath;
-        ProtectedResourceMetadata metadata = getProtectedResources().stream()
-                .filter(this::isMetadataConfigured)
-                .filter(resourceMetadata ->
-                        normalizePath(resourceMetadata.getPath()).equals(requestPath))
-                .findFirst()
-                .orElse(null);
-        if (metadata == null) {
-            LOG.trace("No protected resource metadata found for request URI '{}'", requestURI);
-            return null;
-        }
-        LOG.debug("Protected resource metadata found for request URI '{}'", requestURI);
-        return metadata;
+        return getProtectedResourceMetadataForWellKnownPath(path);
     }
 
     public ProtectedResourceMetadata getProtectedResourceMetadataForWellKnownPath(String wellKnownPath) {
@@ -216,30 +189,13 @@ public class JwtBearerTokenFilterConfiguration extends GlobalConfiguration {
     // Deprecated methods for backward compatibility - these are no longer used but kept for potential legacy code
     @Deprecated
     boolean anyMatch(String protectedPaths, String requestURI) {
-        if (protectedPaths == null) {
-            return false;
-        }
-        return Arrays.stream(protectedPaths.split(PATH_SEPARATOR)).anyMatch(pattern -> {
-            boolean result = ANT_MATCHER.match(pattern.trim(), requestURI.trim());
-            LOG.trace("Matching pattern: '{}' with '{}' with result '{}'", pattern, requestURI, result);
-            return result;
-        });
+        return Issuer.matchesPath(protectedPaths, requestURI);
     }
 
     @POST
     @SuppressWarnings("unused")
     public FormValidation doTestPath(@QueryParameter String protectedPaths, @QueryParameter String testPath) {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-        LOG.trace("Testing path '{}' against protected paths pattern '{}'", testPath, protectedPaths);
-        if (protectedPaths == null) {
-            return FormValidation.error("Protected path cannot be empty.");
-        }
-        boolean matches = Arrays.stream(protectedPaths.split(PATH_SEPARATOR)).anyMatch(pattern -> {
-            return ANT_MATCHER.match(pattern.trim(), testPath.trim());
-        });
-        if (matches) {
-            return FormValidation.ok("The test path matches at least one of the protected paths pattern.");
-        }
-        return FormValidation.error("The test path does NOT match any of the protected paths pattern.");
+        return Issuer.testPath(protectedPaths, testPath);
     }
 }

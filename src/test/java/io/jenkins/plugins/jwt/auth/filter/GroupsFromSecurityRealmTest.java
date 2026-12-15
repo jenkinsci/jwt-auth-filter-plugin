@@ -6,17 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.model.Descriptor;
-import hudson.model.UnprotectedRootAction;
 import hudson.model.User;
 import hudson.security.SecurityRealm;
 import hudson.security.UserMayOrMayNotExistException2;
@@ -38,8 +32,6 @@ import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
-import org.kohsuke.stapler.StaplerRequest2;
-import org.kohsuke.stapler.StaplerResponse2;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -47,15 +39,12 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
-/**
- * Tests for {@link Issuer#isGroupsFromSecurityRealm()} with tokens shaped like Google ID tokens: they identify the
- * user by e-mail and have no groups claim. The security realm behaves like the SAML plugin: it cannot look up users,
- * so Jenkins falls back to the groups that it recorded at the last login of the user.
- */
+/** Live role checks and explicitly allowed claim groups for browser-only realms. */
 @WithJenkins
 class GroupsFromSecurityRealmTest {
 
-    private static final String AUDIENCE = "license-app.apps.googleusercontent.com";
+    private static final String ISSUER = "https://issuer.example.test";
+    private static final String AUDIENCE = "jenkins";
     private static final String GROUP = "license-users";
     private static final String KNOWN_USER = "alice@example.com";
     private static final String UNKNOWN_USER = "bob@example.com";
@@ -68,57 +57,41 @@ class GroupsFromSecurityRealmTest {
     }
 
     @Test
-    void shouldUseRecordedGroupsWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
+    void neverReusesGroupsFromAnEarlierLogin(JenkinsRule jenkinsRule) throws Exception {
         configure(jenkinsRule, true);
         recordLogin(KNOWN_USER, GROUP);
-
-        String token = googleLikeToken(KNOWN_USER, null);
-
-        assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The recorded group grants Overall/Read");
-        JSONObject whoAmI = whoAmI(jenkinsRule, token);
-        assertEquals(KNOWN_USER, whoAmI.getString("name"));
-        assertTrue(authorities(whoAmI).contains(GROUP), "Authorities: " + authorities(whoAmI));
-        assertTrue(authorities(whoAmI).contains("authenticated"), "Authorities: " + authorities(whoAmI));
+        assertRejected(jenkinsRule, "unavailable for lookup");
     }
 
     @Test
-    void shouldIgnoreGroupsClaimWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
-        configure(jenkinsRule, true);
-        recordLogin(KNOWN_USER, GROUP);
-
-        String token = googleLikeToken(KNOWN_USER, List.of("license-admins"));
-
+    void liveRealmIgnoresGroupClaims(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, true, true, true);
+        String token = accessToken(KNOWN_USER, List.of("other-group"));
         List<String> authorities = authorities(whoAmI(jenkinsRule, token));
-        assertTrue(authorities.contains(GROUP), "Authorities: " + authorities);
-        assertFalse(
-                authorities.contains("license-admins"), "The token must not add groups. Authorities: " + authorities);
+        assertTrue(authorities.contains(GROUP));
+        assertFalse(authorities.contains("other-group"));
     }
 
     @Test
-    void shouldRejectUnknownUserWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
-        configure(jenkinsRule, true);
-
-        String token = googleLikeToken(UNKNOWN_USER, List.of(GROUP));
-
-        int status = get(jenkinsRule, "api/json", token).statusCode();
-        assertTrue(status == 401 || status == 403, "An unknown user must not get access, got: " + status);
-        assertEquals("anonymous", whoAmI(jenkinsRule, token).getString("name"));
-        assertNull(User.getById(UNKNOWN_USER, false), "The filter must not create the user");
+    void neitherModeCreatesUnknownUsers(JenkinsRule jenkinsRule) throws Exception {
+        for (boolean realm : List.of(true, false)) {
+            configure(jenkinsRule, realm);
+            String token = accessToken(UNKNOWN_USER, List.of(GROUP));
+            assertEquals(401, get(jenkinsRule, "api/json", token).statusCode());
+            assertNull(User.getById(UNKNOWN_USER, false));
+        }
     }
 
     @Test
-    void shouldGiveNoGroupsToUserWithoutRecordedLoginWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
-        configure(jenkinsRule, true);
-        // The user exists, but never logged in, so Jenkins does not know the groups. As for an API token, the user
-        // is only authenticated.
-        User.getById(KNOWN_USER, true).save();
-
-        String token = googleLikeToken(KNOWN_USER, List.of(GROUP));
-
-        assertEquals(403, get(jenkinsRule, "api/json", token).statusCode(), "The user must not get the group");
-        JSONObject whoAmI = whoAmI(jenkinsRule, token);
-        assertEquals(KNOWN_USER, whoAmI.getString("name"));
-        assertEquals(List.of("authenticated"), authorities(whoAmI));
+    void filtersUnapprovedClaimGroupsAndDoesNotEditProfiles(JenkinsRule jenkinsRule) throws Exception {
+        configure(jenkinsRule, false);
+        User user = User.getById(KNOWN_USER, false);
+        user.setFullName("Existing Name");
+        String token = accessToken(KNOWN_USER, List.of(GROUP, "unapproved"));
+        List<String> groups = authorities(whoAmI(jenkinsRule, token));
+        assertTrue(groups.contains(GROUP));
+        assertFalse(groups.contains("unapproved"));
+        assertEquals("Existing Name", user.getFullName());
     }
 
     @Test
@@ -126,7 +99,7 @@ class GroupsFromSecurityRealmTest {
         configure(jenkinsRule, false);
         recordLogin(KNOWN_USER, GROUP);
 
-        String token = googleLikeToken(KNOWN_USER, null);
+        String token = accessToken(KNOWN_USER, null);
 
         assertEquals(
                 403,
@@ -143,7 +116,7 @@ class GroupsFromSecurityRealmTest {
         jenkinsRule.jenkins.setAuthorizationStrategy(
                 new MockAuthorizationStrategy().grant(Jenkins.READ).everywhere().toAuthenticated());
 
-        String token = googleLikeToken(KNOWN_USER, null);
+        String token = accessToken(KNOWN_USER, null);
 
         assertEquals(
                 200,
@@ -155,7 +128,7 @@ class GroupsFromSecurityRealmTest {
     void shouldGrantGroupFromSingleStringClaim(JenkinsRule jenkinsRule) throws Exception {
         configure(jenkinsRule, false);
 
-        String token = googleLikeToken(KNOWN_USER, GROUP);
+        String token = accessToken(KNOWN_USER, GROUP);
 
         assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The group grants Overall/Read");
         List<String> authorities = authorities(whoAmI(jenkinsRule, token));
@@ -167,7 +140,7 @@ class GroupsFromSecurityRealmTest {
     void shouldGrantGroupsFromListClaim(JenkinsRule jenkinsRule) throws Exception {
         configure(jenkinsRule, false);
 
-        String token = googleLikeToken(KNOWN_USER, List.of(GROUP, "other-group"));
+        String token = accessToken(KNOWN_USER, List.of(GROUP, "other-group"));
 
         List<String> authorities = authorities(whoAmI(jenkinsRule, token));
         assertTrue(authorities.contains(GROUP), "Authorities: " + authorities);
@@ -192,10 +165,9 @@ class GroupsFromSecurityRealmTest {
 
     @Test
     void shouldIgnoreMalformedGroupsClaimWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
-        configure(jenkinsRule, true);
-        recordLogin(KNOWN_USER, GROUP);
+        configureLookupRealm(jenkinsRule, true, true, true);
 
-        String token = googleLikeToken(KNOWN_USER, 42);
+        String token = accessToken(KNOWN_USER, 42);
 
         assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The option ignores the groups claim");
     }
@@ -209,19 +181,18 @@ class GroupsFromSecurityRealmTest {
         jenkinsRule.jenkins.setAuthorizationStrategy(
                 new MockAuthorizationStrategy().grant(Jenkins.READ).everywhere().toAuthenticated());
 
-        String token = googleLikeToken(KNOWN_USER, groups);
+        String token = accessToken(KNOWN_USER, groups);
 
         int code = get(jenkinsRule, "api/json", token).statusCode();
         assertTrue(code == 401 || code == 403, "A malformed groups claim must not give access, got: " + code);
-        assertEquals("anonymous", whoAmI(jenkinsRule, token).getString("name"));
-        assertNull(User.getById(KNOWN_USER, false), "The filter must not create the user");
+        assertEquals(401, get(jenkinsRule, "whoAmI/api/json", token).statusCode());
     }
 
     @Test
     void shouldAcceptActiveUserOfLookupRealmWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
         configureLookupRealm(jenkinsRule, true, true, true);
 
-        String token = googleLikeToken(KNOWN_USER, null);
+        String token = accessToken(KNOWN_USER, null);
 
         assertEquals(200, get(jenkinsRule, "api/json", token).statusCode(), "The realm group grants Overall/Read");
         JSONObject whoAmI = whoAmI(jenkinsRule, token);
@@ -232,6 +203,13 @@ class GroupsFromSecurityRealmTest {
     @Test
     void shouldRejectDisabledUserWhenOptionIsOn(JenkinsRule jenkinsRule) throws Exception {
         configureLookupRealm(jenkinsRule, false, true, true);
+        assertRejected(jenkinsRule, "disabled");
+    }
+
+    @Test
+    void claimGroupsDoNotOverrideDisabledAccountStatus(JenkinsRule jenkinsRule) throws Exception {
+        configureLookupRealm(jenkinsRule, false, true, true);
+        JwtBearerTokenFilterConfiguration.getInstance().getIssuers().get(0).setGroupsFromSecurityRealm(false);
         assertRejected(jenkinsRule, "disabled");
     }
 
@@ -263,23 +241,22 @@ class GroupsFromSecurityRealmTest {
                 accountNonLocked,
                 List.of(new SimpleGrantedAuthority(GROUP)));
         jenkinsRule.jenkins.setSecurityRealm(new LookupSecurityRealm(details));
-        User.getById(KNOWN_USER, true).save();
     }
 
     private static void assertRejected(JenkinsRule jenkinsRule, String status) throws Exception {
-        String token = googleLikeToken(KNOWN_USER, null);
+        String token = accessToken(KNOWN_USER, null);
 
         int code = get(jenkinsRule, "api/json", token).statusCode();
         assertTrue(code == 401 || code == 403, "A " + status + " user must not get access, got: " + code);
-        assertEquals(
-                "anonymous",
-                whoAmI(jenkinsRule, token).getString("name"),
-                "The token of a " + status + " user must be ignored");
+        assertEquals(401, get(jenkinsRule, "whoAmI/api/json", token).statusCode());
     }
 
     private static void configure(JenkinsRule jenkinsRule, boolean groupsFromSecurityRealm) throws Exception {
         String basePath = jenkinsRule.getURL().getPath().replaceAll("/$", "");
-        Issuer issuer = new Issuer(jenkinsRule.getURL() + JwksAction.URL_NAME + "/", AUDIENCE, basePath + "/**/api/**");
+        Issuer issuer = new TestIssuer(
+                ISSUER, AUDIENCE, basePath + "/**/api/**", url -> new JWKSet(signingKey.toPublicJWK()));
+        issuer.setAllowedGroups(GROUP + ",other-group");
+        User.getById(KNOWN_USER, true).save();
         issuer.setUsernameClaim("email");
         issuer.setGroupsFromSecurityRealm(groupsFromSecurityRealm);
         JwtBearerTokenFilterConfiguration.getInstance().setIssuers(List.of(issuer));
@@ -300,13 +277,11 @@ class GroupsFromSecurityRealmTest {
                 username, null, List.of(new SimpleGrantedAuthority(group))));
     }
 
-    /**
-     * A token with the claims of a Google ID token, and an optional groups claim of any type.
-     */
-    private static String googleLikeToken(String email, Object groups) throws JOSEException {
+    private static String accessToken(String email, Object groups) throws JOSEException {
         Date now = new Date();
         JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
-                .issuer("https://accounts.google.com")
+                .issuer(ISSUER)
+                .claim("scope", "jobs.read")
                 .audience(AUDIENCE)
                 .subject("1234567890")
                 .claim("azp", AUDIENCE)
@@ -319,13 +294,7 @@ class GroupsFromSecurityRealmTest {
         if (groups != null) {
             claims.claim("groups", groups);
         }
-        SignedJWT jwt = new SignedJWT(
-                new JWSHeader.Builder(JWSAlgorithm.RS256)
-                        .keyID(signingKey.getKeyID())
-                        .build(),
-                claims.build());
-        jwt.sign(new RSASSASigner(signingKey));
-        return jwt.serialize();
+        return TestIssuer.sign(signingKey, claims.build());
     }
 
     private static HttpResponse<String> get(JenkinsRule jenkinsRule, String path, String token) throws Exception {
@@ -396,35 +365,5 @@ class GroupsFromSecurityRealmTest {
 
         @TestExtension
         public static class DescriptorImpl extends Descriptor<SecurityRealm> {}
-    }
-
-    /**
-     * Publishes the public key of the test issuer, as Google does at https://www.googleapis.com/oauth2/v3/certs.
-     */
-    @TestExtension
-    public static class JwksAction implements UnprotectedRootAction {
-
-        static final String URL_NAME = "test-jwks";
-
-        @Override
-        public String getIconFileName() {
-            return null;
-        }
-
-        @Override
-        public String getDisplayName() {
-            return null;
-        }
-
-        @Override
-        public String getUrlName() {
-            return URL_NAME;
-        }
-
-        public void doIndex(StaplerRequest2 req, @NonNull StaplerResponse2 rsp) throws IOException {
-            Map<String, Object> jwks = new JWKSet(signingKey.toPublicJWK()).toJSONObject();
-            rsp.setContentType("application/json");
-            rsp.getWriter().write(JSONObject.fromObject(jwks).toString());
-        }
     }
 }

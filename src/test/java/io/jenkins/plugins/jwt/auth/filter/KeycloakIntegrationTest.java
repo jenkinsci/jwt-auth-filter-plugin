@@ -5,12 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
 import dasniko.testcontainers.keycloak.KeycloakContainer;
 import hudson.model.User;
 import hudson.security.FullControlOnceLoggedInAuthorizationStrategy;
@@ -20,10 +18,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.interfaces.RSAPrivateKey;
-import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Date;
@@ -142,8 +136,7 @@ class KeycloakIntegrationTest {
     @Test
     void shouldReturn401Or403WithMissingUsernameClaim(JenkinsRule jenkinsRule) throws Exception {
         // Configure issuer with a username claim that is absent from the token
-        String jwksUrl = keycloak.getAuthServerUrl() + "/realms/" + REALM_1 + "/protocol/openid-connect/certs";
-        Issuer issuer = new Issuer(jwksUrl, CLIENT_ID_1, "/**");
+        Issuer issuer = keycloakIssuer(REALM_1, CLIENT_ID_1, "/**");
         issuer.setUsernameClaim("nonexistent_claim");
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
         config.setIssuers(List.of(issuer));
@@ -286,10 +279,22 @@ class KeycloakIntegrationTest {
     void shouldReturn401WithExpiredBearerTokenOnProtectedResource(JenkinsRule jenkinsRule) throws Exception {
         configureJenkinsWithProtectedResourceMetadata(jenkinsRule, "/whoAmI/api/json", "/whoAmI/api/json");
 
-        // Build a structurally valid, correctly-signed JWT whose exp is 1 hour in the past.
-        // No key ID is set so JwtBearerTokenFilter falls back to Keycloak's first JWKS key,
-        // which causes the expiry check (before signature verification) to reject it.
-        String expiredToken = buildExpiredToken(CLIENT_ID_1);
+        RSAKey key = new RSAKeyGenerator(2048).keyID("current").generate();
+        String issuer = "https://issuer.example.test";
+        String path = jenkinsRule.getURL().getPath() + "whoAmI/api/json";
+        Issuer policy = new TestIssuer(issuer, CLIENT_ID_1, path, url -> new JWKSet(key.toPublicJWK()));
+        JwtBearerTokenFilterConfiguration.getInstance().setIssuers(List.of(policy));
+        String expiredToken = TestIssuer.sign(
+                key,
+                new JWTClaimsSet.Builder()
+                        .issuer(issuer)
+                        .subject(TEST_USERNAME_1)
+                        .audience(CLIENT_ID_1)
+                        .claim("scope", "jobs.read")
+                        .issueTime(new Date(System.currentTimeMillis() - 7_200_000))
+                        .expirationTime(new Date(System.currentTimeMillis() - 3_600_000))
+                        .build());
+        assertEquals("invalid_time", JwtAuthenticator.authenticate(expiredToken, "GET", List.of(policy)).reason());
         HttpResponse<String> response = sendRequestWithResponse(jenkinsRule.getURL() + "whoAmI/api/json", expiredToken);
 
         String expectedMetadataUrl = trimTrailingSlash(jenkinsRule.getURL().toString())
@@ -336,13 +341,22 @@ class KeycloakIntegrationTest {
                 "Invalid basic credentials should not authenticate the user");
     }
 
+    private static Issuer keycloakIssuer(String realm, String audience, String path) {
+        String issuer = keycloak.getAuthServerUrl() + "/realms/" + realm;
+        URI certificates = URI.create(issuer + "/protocol/openid-connect/certs");
+        Issuer policy = new TestIssuer(issuer, audience, path, url -> JWKSet.load(certificates.toURL()));
+        policy.setUsernameClaim("preferred_username");
+        policy.setRequiredScopes("profile");
+        policy.setAccessTokenMarker("typ=Bearer");
+        return policy;
+    }
+
     /**
      * Configures Jenkins with a single issuer whose JWKS comes from the given Keycloak realm.
      */
     private void configureJenkins(
             JenkinsRule jenkinsRule, String realm, String allowedAudience, String protectedPaths) {
-        String jwksUrl = keycloak.getAuthServerUrl() + "/realms/" + realm + "/protocol/openid-connect/certs";
-        Issuer issuer = new Issuer(jwksUrl, allowedAudience, protectedPaths);
+        Issuer issuer = keycloakIssuer(realm, allowedAudience, protectedPaths);
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
         config.setIssuers(List.of(issuer));
         enableSecurityRealm(jenkinsRule);
@@ -356,11 +370,9 @@ class KeycloakIntegrationTest {
         // Derive the context path (e.g. "/jenkins") to build per-issuer path patterns
         String basePath = jenkinsRule.getURL().getPath().replaceAll("/$", "");
 
-        String jwksUrl1 = keycloak.getAuthServerUrl() + "/realms/" + REALM_1 + "/protocol/openid-connect/certs";
-        Issuer issuer1 = new Issuer(jwksUrl1, CLIENT_ID_1, basePath + "/api/**");
+        Issuer issuer1 = keycloakIssuer(REALM_1, CLIENT_ID_1, basePath + "/api/**");
 
-        String jwksUrl2 = keycloak.getAuthServerUrl() + "/realms/" + REALM_2 + "/protocol/openid-connect/certs";
-        Issuer issuer2 = new Issuer(jwksUrl2, CLIENT_ID_2, basePath + "/view/**");
+        Issuer issuer2 = keycloakIssuer(REALM_2, CLIENT_ID_2, basePath + "/view/**");
 
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
         config.setIssuers(List.of(issuer1, issuer2));
@@ -372,6 +384,8 @@ class KeycloakIntegrationTest {
      */
     private void enableSecurityRealm(JenkinsRule jenkinsRule) {
         jenkinsRule.jenkins.setSecurityRealm(jenkinsRule.createDummySecurityRealm());
+        User.getById(TEST_USERNAME_1, true);
+        User.getById(TEST_USERNAME_2, true);
         FullControlOnceLoggedInAuthorizationStrategy strategy = new FullControlOnceLoggedInAuthorizationStrategy();
         strategy.setAllowAnonymousRead(false);
         jenkinsRule.jenkins.setAuthorizationStrategy(strategy);
@@ -380,8 +394,7 @@ class KeycloakIntegrationTest {
     private void configureJenkinsWithProtectedResourceMetadata(
             JenkinsRule jenkinsRule, String protectedResourcePath, String issuerProtectedPaths) throws Exception {
         String basePath = jenkinsRule.getURL().getPath().replaceAll("/$", "");
-        String jwksUrl = keycloak.getAuthServerUrl() + "/realms/" + REALM_1 + "/protocol/openid-connect/certs";
-        Issuer issuer = new Issuer(jwksUrl, CLIENT_ID_1, basePath + issuerProtectedPaths);
+        Issuer issuer = keycloakIssuer(REALM_1, CLIENT_ID_1, basePath + issuerProtectedPaths);
 
         ProtectedResourceMetadata protectedResourceMetadata = new ProtectedResourceMetadata(protectedResourcePath);
         protectedResourceMetadata.setAuthorizationServer("https://auth.example.com");
@@ -398,7 +411,7 @@ class KeycloakIntegrationTest {
      */
     private String getAccessToken(String realm, String clientId, String username, String password) throws Exception {
         String tokenUrl = keycloak.getAuthServerUrl() + "/realms/" + realm + "/protocol/openid-connect/token";
-        String requestBody = "grant_type=password"
+        String requestBody = "grant_type=password&scope=profile"
                 + "&client_id=" + URLEncoder.encode(clientId, StandardCharsets.UTF_8)
                 + "&username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
                 + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
@@ -454,30 +467,6 @@ class KeycloakIntegrationTest {
             return matcher.group(1);
         }
         throw new IllegalStateException("Field '" + fieldName + "' not found in JSON response: " + json);
-    }
-
-    /**
-     * Builds a structurally valid, self-signed JWT whose {@code exp} claim is 1 hour in the past.
-     * No {@code kid} header is set, so the filter falls back to the first key from the issuer's JWKS.
-     * The expiry check in {@link JwtBearerTokenFilter#verifyJwtSignature} runs before signature
-     * verification, so the token is rejected as expired regardless of the signature mismatch.
-     */
-    private static String buildExpiredToken(String audience) throws Exception {
-        KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
-        gen.initialize(2048);
-        KeyPair pair = gen.generateKeyPair();
-        RSAKey rsaKey = new RSAKey.Builder((RSAPublicKey) pair.getPublic())
-                .privateKey((RSAPrivateKey) pair.getPrivate())
-                .build();
-
-        JWTClaimsSet claims = new JWTClaimsSet.Builder()
-                .subject("testuser")
-                .audience(audience)
-                .expirationTime(new Date(System.currentTimeMillis() - 3_600_000))
-                .build();
-        SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims);
-        jwt.sign(new RSASSASigner(rsaKey));
-        return jwt.serialize();
     }
 
     private static String basicAuthorization(String username, String password) {

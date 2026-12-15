@@ -2,9 +2,7 @@ package io.jenkins.plugins.jwt.auth.filter;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.nimbusds.jwt.JWTClaimsSet;
 import hudson.util.FormValidation;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import jenkins.model.JenkinsLocationConfiguration;
@@ -64,9 +62,11 @@ class JwtBearerTokenFilterConfigurationTest {
         // Create test issuers
         Issuer issuer1 = new Issuer(
                 "https://keycloak.example.com/realms/test/protocol/openid-connect/certs", "test-jenkins", "/**/api/**");
-        issuer1.setUsernameClaim("sub");
-        issuer1.setNameClaim("full_name");
-        issuer1.setEmailClaim("mail");
+        issuer1.setUsernameClaim("jenkins_id");
+        issuer1.setExpectedIssuer("https://keycloak.example.com/realms/test");
+        issuer1.setRequiredScopes("jobs.read");
+        issuer1.setAllowedGroups("readers");
+        issuer1.setRequireBearer(true);
         issuer1.setGroupsClaim("roles");
         issuer1.setGroupsFromSecurityRealm(true);
 
@@ -91,9 +91,11 @@ class JwtBearerTokenFilterConfigurationTest {
                 "https://keycloak.example.com/realms/test/protocol/openid-connect/certs", savedIssuer1.getJwksUrl());
         assertEquals("test-jenkins", savedIssuer1.getAllowedAudience());
         assertEquals("/**/api/**", savedIssuer1.getProtectedPaths());
-        assertEquals("sub", savedIssuer1.getUsernameClaim());
-        assertEquals("full_name", savedIssuer1.getNameClaim());
-        assertEquals("mail", savedIssuer1.getEmailClaim());
+        assertEquals("jenkins_id", savedIssuer1.getUsernameClaim());
+        assertEquals(issuer1.getExpectedIssuer(), savedIssuer1.getExpectedIssuer());
+        assertEquals("jobs.read", savedIssuer1.getRequiredScopes());
+        assertEquals("readers", savedIssuer1.getAllowedGroups());
+        assertTrue(savedIssuer1.isRequireBearer());
         assertEquals("roles", savedIssuer1.getGroupsClaim());
         assertTrue(savedIssuer1.isGroupsFromSecurityRealm());
 
@@ -175,53 +177,21 @@ class JwtBearerTokenFilterConfigurationTest {
     }
 
     @Test
-    void shouldWarnWhenAllowedAudienceIsEmpty(JenkinsRule jenkinsRule) {
-        FormValidation validation = jenkinsRule
-                .jenkins
-                .getDescriptorByType(Issuer.DescriptorImpl.class)
-                .doCheckAllowedAudience("");
-
-        assertEquals(FormValidation.Kind.WARNING, validation.kind);
-        assertEquals(
-                "Allowed audience is empty. Audience validation will be skipped, which is less secure.",
-                validation.getMessage());
-    }
-
-    @Test
-    void shouldAcceptTokenClaimsWhenAudienceIsNotConfigured() throws Exception {
-        JwtBearerTokenFilter filter = new JwtBearerTokenFilter();
-        Issuer issuer = new Issuer("https://example.com/jwks", "", "/api/**");
-        JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
-                .subject("test-user")
-                .audience("some-other-audience")
-                .build();
-
-        assertTrue(invokeValidateTokenClaims(filter, claimsSet, issuer));
-    }
-
-    @Test
-    void shouldRejectTokenClaimsWhenConfiguredAudienceDoesNotMatch() throws Exception {
-        JwtBearerTokenFilter filter = new JwtBearerTokenFilter();
-        Issuer issuer = new Issuer("https://example.com/jwks", "expected-audience", "/api/**");
-        JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
-                .subject("test-user")
-                .audience("some-other-audience")
-                .build();
-
-        assertFalse(invokeValidateTokenClaims(filter, claimsSet, issuer));
+    void invalidIssuerPoliciesAreReported(JenkinsRule jenkinsRule) {
+        Issuer.DescriptorImpl descriptor = jenkinsRule.jenkins.getDescriptorByType(Issuer.DescriptorImpl.class);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckAllowedAudience("").kind);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckExpectedIssuer(" ").kind);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckRequiredScopes("").kind);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckAllowedMethods("GET,*").kind);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckSigningAlgorithm("HS256").kind);
+        assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckJwksUrl("http://example.org/keys").kind);
+        assertEquals(FormValidation.Kind.OK, descriptor.doCheckProtectedPaths("/api/json").kind);
+        assertEquals(FormValidation.Kind.OK, descriptor.doCheckAccessTokenMarker("token_use=access").kind);
     }
 
     private static ProtectedResourceMetadata protectedResource(String path, String authorizationServer) {
         ProtectedResourceMetadata protectedResourceMetadata = new ProtectedResourceMetadata(path);
         protectedResourceMetadata.setAuthorizationServer(authorizationServer);
         return protectedResourceMetadata;
-    }
-
-    private static boolean invokeValidateTokenClaims(JwtBearerTokenFilter filter, JWTClaimsSet claimsSet, Issuer issuer)
-            throws Exception {
-        Method validateTokenClaims =
-                JwtBearerTokenFilter.class.getDeclaredMethod("validateTokenClaims", JWTClaimsSet.class, Issuer.class);
-        validateTokenClaims.setAccessible(true);
-        return (boolean) validateTokenClaims.invoke(filter, claimsSet, issuer);
     }
 }

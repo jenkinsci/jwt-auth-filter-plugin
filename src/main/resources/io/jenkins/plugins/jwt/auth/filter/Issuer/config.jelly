@@ -1,29 +1,47 @@
 <?jelly escape-by-default='true'?>
 <j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
-  <f:entry title="JWKS URL" field="jwksUrl" description="URL to the JSON Web Key Set (JWKS) endpoint for JWT token signature verification.">
+  <f:entry title="Expected issuer" field="expectedIssuer" description="Required exact value of the signed iss claim.">
     <f:textbox checkMethod="post"/>
   </f:entry>
-  <f:entry title="Allowed Audience" field="allowedAudience" description="Optional expected audience in JWT 'aud' claim. Leaving it blank skips audience validation.">
+  <f:entry title="JWKS URL" field="jwksUrl" description="HTTPS endpoint for this issuer’s public signature verification keys.">
+    <f:textbox checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Allowed Audience" field="allowedAudience" description="Required identifier of this Jenkins API in the aud claim.">
     <f:textbox checkMethod="post"/>
   </f:entry>
   <f:entry title="Protected paths" field="protectedPaths" description="Comma separated Ant-style patterns to match protected paths">
-    <f:textbox default="/**/api/**" checkMethod="post"/>
+    <f:textbox checkMethod="post"/>
   </f:entry>
-  <f:advanced title="Claims Configuration">
-    <f:entry title="Username claim" field="usernameClaim" description="JWT claim name for the username. Defaults to 'preferred_username' if not set.">
-      <f:textbox default="preferred_username"/>
+  <f:entry title="Allowed HTTP methods" field="allowedMethods" description="Comma-separated methods. Use separate policies for reads and writes.">
+    <f:textbox default="GET" checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Required scopes" field="requiredScopes" description="Space-separated scopes. The token must include every scope listed here.">
+    <f:textbox checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Allowed groups" field="allowedGroups" description="Comma-separated group names. An empty list grants no group authorities. Direct user and authenticated grants still apply.">
+    <f:textbox/>
+  </f:entry>
+  <f:entry field="requireBearer">
+    <f:checkbox title="Require bearer authentication on these paths for all methods, including browser requests"/>
+  </f:entry>
+  <f:advanced title="Token profile and identity">
+    <f:entry title="Signing algorithm" field="signingAlgorithm" description="Pin one RS, PS or ES algorithm with 256, 384 or 512 bits.">
+      <f:textbox default="RS256" checkMethod="post"/>
     </f:entry>
-    <f:entry title="Name claim" field="nameClaim" description="JWT claim name for the full name. Defaults to 'name' if not set.">
-      <f:textbox default="name"/>
+    <f:entry title="Access token marker" field="accessTokenMarker" description="Leave blank for at+jwt. For tokens with header type JWT, require an access-token-only signed claim such as token_use=access.">
+      <f:textbox checkMethod="post"/>
     </f:entry>
-    <f:entry title="Email claim" field="emailClaim" description="JWT claim name for the email address. Defaults to 'email' if not set.">
-      <f:textbox default="email"/>
+    <f:entry title="Scope claim" field="scopeClaim" description="A space-separated string or array of scope names.">
+      <f:textbox default="scope"/>
+    </f:entry>
+    <f:entry title="Username claim" field="usernameClaim" description="Signed string claim matching the existing Jenkins user ID exactly.">
+      <f:textbox default="sub"/>
     </f:entry>
     <f:entry title="Groups claim" field="groupsClaim" description="JWT claim name for the groups/roles list. Defaults to 'groups' if not set.">
       <f:textbox default="groups"/>
     </f:entry>
     <f:entry field="groupsFromSecurityRealm">
-      <f:checkbox title="Get the groups from the security realm"/>
+      <f:checkbox title="Require live group lookup from the security realm"/>
     </f:entry>
   </f:advanced>
   <f:advanced title="Path Testing">

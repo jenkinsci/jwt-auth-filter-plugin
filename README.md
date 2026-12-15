@@ -1,126 +1,113 @@
-# jwt-auth-filter-plugin
+# JWT Auth Filter for Jenkins
 
-This plugin include a request filter to validate a JWT tokens passed as Bearer token in Authorization header.
+The plugin authenticates signed OAuth access tokens on configured HTTP routes. Jenkins still makes
+permission decisions through its authorization strategy. With no issuer policies configured, the plugin
+does not authenticate requests. It does not replace the Jenkins security realm.
 
-It is useful for API access when token is obtained via an identity provider and already contains the correct audience (For example via a Token Exchange (RFC 8693))
+## First installation
 
-This is not a security realm plugin, but it set a user principal and authorities to the security context, so it can be used in combination with other security realm plugins that perform user login on Jenkins UI and authenticate via session cookies.
+1. Build and test the plugin on an isolated controller. Keep an administrative login outside the
+   configured paths. Use HTTPS for Jenkins and for the issuer's public key set.
+2. Choose an audience dedicated to Jenkins. Identify the signed claim whose value exactly matches
+   the existing Jenkins user ID. Only the issuer's identity administrators should be able to change
+   that value. Check direct user permissions and any grants to `authenticated`.
+3. Under **Manage Jenkins → Security → JWT Bearer Token Authentication**, add one issuer policy
+   per combination of paths, methods and required scopes. Include the Jenkins context path.
+4. Start with read access. Verify the effective user, granted groups, denials and audit records before
+   adding any write operation.
 
-This plugin only cares about 'Bearer' token in the `Authorization` header that are JWTs.
+### Configuration as Code
 
-If validation fails for any reason (invalid token, expired, wrong audience, etc) the filter will ignore the token and let the request continue for other filers.
-When `protectedResources` are configured with per-resource metadata, a dedicated challenge filter adds:
-
-```text
-WWW-Authenticate: Bearer resource_metadata="<jenkins-root>/.well-known/oauth-protected-resource/<resource-path>"
-```
-
-for exact-match protected resource paths when no bearer token is present.
-
-This means "HTTP basic authentication" is still possible (via username/password or username/api-token).
-
-The plugin exposes `/.well-known/oauth-protected-resource/<resource-path>` with OAuth 2.0 Protected Resource Metadata (RFC 9728), resolved from the exact protected resource path.
-
-## Getting started
-
-Install the plugin and configure the JWKS and allowed audience in the 'Security' section.
-
-By default the filter is applied to the following path: `/**/api/**` to only only API access (XML/JSON).
-
-This can be adapted, assuming you have a plugin that expose '/mcp' endpoint. You can extend the filter to `/**/api/**,/mcp/**` to also protect the '/mcp' endpoint.
-
-![config](docs/config.png)
-
-Protected resources (RFC 9728) are optional and depends if you only validate JWT token or have a client that perform the authorization code flow and need to discover the authorization server metadata and supported scopes.
-
-![protected resource](docs/protected_resource.png)
-
-Adding a protected resource will
-
-Return 401 with `WWW-Authenticate: Bearer resource_metadata="<jenkins-root>/.well-known/oauth-protected-resource/<resource>"` for unauthenticated requests to `/<resource>` endpoint. Requests already authenticated by Jenkins (for example HTTP basic authentication with username/api-token) are not challenged.
-
-Querying the `/.well-known/oauth-protected-resource/<resource>` endpoint will return the protected resource metadata with the configured authorization server and supported scopes.
-
-Example response:
-
-```json
-{
-  "authorization_server": "https://auth.example.com",
-  "resource": "http://localhost:8080/jenkins/mcp-server/mcp"
-  "scopes_supported": [
-    "mcp:read",
-    "mcp:write"
-  ]
-}
-```
-
-Or via JCasC
+This example assumes Jenkins is mounted at `/jenkins`. It permits bearer authentication for a single
+job's JSON endpoint. Replace the example values with the exact issuer, key URL, resource audience,
+scopes, identity claim and permitted groups for your deployment.
 
 ```yaml
 security:
   jwtBearer:
-    protectedResources:
-      - path: "/mcp"
-        authorizationServer: "https://auth.example.com"
-        scopesSupported:
-          - "mcp:read"
-          - "mcp:write"
-      - path: "/me"
-        authorizationServer: "https://auth2.example.com"
     issuers:
-      - jwksUrl: "https://keycloak-casc-test.example.com/realms/jenkins/protocol/openid-connect/certs"
-        allowedAudience: "jenkins-casc-test2"
-        protectedPaths: "/mcp/**"
-      - jwksUrl: "https://keycloak-casc-test.other.com/realms/jenkins/protocol/openid-connect/certs"
-        allowedAudience: "jenkins-casc-test2"
-        protectedPaths: "/**/api/**"
+      - expectedIssuer: "https://identity.example.org"
+        jwksUrl: "https://identity.example.org/keys"
+        allowedAudience: "https://ci.example.org/jenkins"
+        signingAlgorithm: "RS256"
+        protectedPaths: "/jenkins/job/example/api/json"
+        allowedMethods: "GET"
+        requiredScopes: "jobs.read"
         usernameClaim: "sub"
-        nameClaim: "full_name"
-        emailClaim: "mail"
-        groupsClaim: "roles"
+        groupsClaim: "groups"
+        allowedGroups: "ci-readers"
+        groupsFromSecurityRealm: false
+        requireBearer: false
 ```
 
-In the Jenkins UI, `Scopes supported` is a comma-separated string (for example:
-`openid,profile,email,roles,offline_access`) and is returned as
-`"scopes_supported":[...]` in the protected resource metadata response.
+Use a separate, narrow policy for each write operation. For example, a policy for an approved build
+could select `POST` on `/jenkins/job/example/build` and require `jobs.build`. Jenkins still checks the
+user's permission to build that job. The plugin cannot distinguish operations embedded in the body
+of one endpoint or restrict individual build parameter values. Such endpoints must enforce their
+own operation and parameter permissions.
 
-The groups claim (`groupsClaim`, `groups` by default) can be missing, a string (one group) or a list of strings.
-Each token gets the `authenticated` authority. If the groups claim has an other type, or a list item is not a string, the plugin ignores the token.
+## Policy reference
 
-## Groups from the security realm
+| Setting | Enforcement |
+| --- | --- |
+| `expectedIssuer`, `allowedAudience` | Both required. The issuer must match `iss` exactly and the configured audience must be a member of `aud`. |
+| `jwksUrl` | HTTPS URL without embedded credentials or a fragment. Restrict controller egress to approved key hosts. |
+| `signingAlgorithm` | One pinned algorithm per policy. Defaults to RS256. Supports RS, PS and ES with 256, 384 or 512 suffixes. |
+| `accessTokenMarker` | By default, the signed header type must be `at+jwt` or `application/at+jwt`. For a generic `JWT` header, configure a signed claim unique to access tokens, such as `token_use=access`. Confirm other token types cannot carry that marker. |
+| `protectedPaths` | Comma-separated absolute paths or Ant patterns matched against the request URI without the query string. |
+| `allowedMethods` | Defaults to GET. Comma-separated uppercase GET, HEAD, POST, PUT, PATCH or DELETE. |
+| `requiredScopes`, `scopeClaim` | Require all space-separated scopes in the configured claim, which defaults to `scope`. Accepts a space-separated string or an array of strings. Blank required scopes prevent authentication. |
+| `usernameClaim` | Defaults to `sub`. Require a stable string matching an existing Jenkins ID exactly. The plugin does not provision users or change names or email addresses. |
+| `groupsFromSecurityRealm` | Defaults to false. Set true only for a realm that supports live account and group lookup. Lookup failure denies access in this mode. |
+| `groupsClaim`, `allowedGroups` | Claim mode accepts a group string or a list of strings, default claim `groups`. Both modes restrict groups to the comma-separated allowlist. Empty means no group authorities. |
+| `requireBearer` | Defaults to false. Set true to require bearer credentials on every request matching these paths, including other HTTP methods. Avoid broad patterns that include browser administration or login. |
 
-Some identity providers cannot put the groups of the user in the token. For example, Google ID tokens have no groups claim.
-When Jenkins uses a security realm that records the groups at each login (such as the SAML plugin with Google), set `groupsFromSecurityRealm` on the issuer.
-The token then only proves the identity of the user, and Jenkins gets the groups of the user in the same way as for an API token:
+A bearer token must match exactly one policy by path, method, issuer and audience. Ambiguous
+matches fail. The filter requires a signed subject, an issued-at time and an expiration. It allows up
+to 60 seconds of future clock skew for issuance, honors the not-before time and rejects tokens at
+expiration. The issuer controls the lifetime. Use short-lived credentials and measure revocation
+latency. There is no per-token introspection.
 
-- The plugin ignores the groups claim of the token.
-- The plugin does not create users. If Jenkins does not know the user, the plugin ignores the token.
-- With a security realm that cannot look up users (such as SAML), the groups are the ones that Jenkins recorded at the last login of the user. A user that never logged in to Jenkins has no groups.
+The key ID must select one public verification key with compatible algorithm and usage. The key set
+is cached per policy for five minutes. Unknown IDs can trigger a refresh, limited to once every
+30 seconds. Publish replacement keys before issuing tokens with them. Allow for the cache period
+when removing keys. The controller rejects redirects and responses over 256 KiB and uses three-second
+connection and read timeouts.
 
-For example, to accept Google ID tokens issued to one OAuth client, with the groups from the SAML login:
+## Account and request behavior
 
-```yaml
-security:
-  jwtBearer:
-    issuers:
-      - jwksUrl: "https://www.googleapis.com/oauth2/v3/certs"
-        allowedAudience: "<OAuth client ID>.apps.googleusercontent.com"
-        protectedPaths: "/jenkins/**/api/**"
-        usernameClaim: "email"
-        groupsFromSecurityRealm: true
-```
+The plugin checks account status whenever the realm can return it. A browser-only realm that explicitly
+reports it cannot look up a user can use signed group claims for a known Jenkins account. In this mode,
+the issuer must enforce account deactivation and current group membership. Neither mode substitutes
+groups from a previous login. Every accepted identity has the Jenkins `authenticated` authority.
 
-The protected paths are matched against the full request path, so they include the context path of Jenkins (`/jenkins` in this example).
+On a configured path, an invalid bearer credential terminates the request with HTTP 401. Missing
+required scopes produce HTTP 403. Without a bearer credential, normal Jenkins authentication and
+CSRF protection continue unless the route requires a bearer or an anonymous request needs a discovery
+challenge. A verified bearer POST runs under the same request-scoped identity used for the crumb
+decision. Browser sessions keep their original security context.
 
-For manual tests you can use following commands to request a token and use it to access the API:
+Optional `protectedResources` entries publish [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html)
+at `/.well-known/oauth-protected-resource/<path>` under the Jenkins root. Their exact paths omit the
+context path. Anonymous requests receive a bearer challenge. The `scopesSupported` list describes
+available scopes. Configure enforcement separately with `requiredScopes` on each issuer policy.
 
-```bash
-export IDP_URL="...."
-export CLIENT_ID="jenkins-local" # Assuming it matches your audience (public client, not recommended)
-export HTTP_AUTH="Authorization: Bearer $(step oauth --client-id ${CLIENT_ID} --provider $IDP_URL --scope="roles offline_access profile openid email" | jq -r .access_token)"
-http -v ":8080/jenkins/api/json?tree=jobs[name]" "${HTTP_AUTH}"
-```
+## Audit and verification
 
-## LICENSE
+The filter logs an internally generated request ID, method, path, verified issuer, client
+(`client_id` or `azp`), immediate actor (`act.sub`), mapped user, outcome and HTTP status. Missing or
+unverified identity fields use a dash. A downstream exception has status zero because Jenkins handles it
+after the filter exits. Correlate the response header `X-Jenkins-JWT-Request-Id` with the final access log.
+Keep these logs protected and avoid secrets in paths. The plugin never needs a raw token in a log.
+Both group modes notify Jenkins security listeners on successful authentication.
 
-Licensed under MIT, see [LICENSE](LICENSE.md)
+Run `mvn -B -ntp clean verify` with a Jenkins-compatible JDK and Docker. Check the test reports under
+`target/surefire-reports` because the Keycloak suite skips when Docker is unavailable. Before deployment,
+record the HPI checksum and dependency versions. Verify allowed and denied requests, account removal,
+group changes, key rotation, browser CSRF protection and audit delivery using the target controller's
+authorization strategy. To disable bearer authentication, remove the issuer policies and optional
+resource metadata through the same configuration mechanism used to install them.
+
+## License
+
+[MIT](LICENSE.md)

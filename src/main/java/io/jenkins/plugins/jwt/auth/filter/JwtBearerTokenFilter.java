@@ -1,521 +1,153 @@
 package io.jenkins.plugins.jwt.auth.filter;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.JWSVerifier;
-import com.nimbusds.jose.crypto.ECDSAVerifier;
-import com.nimbusds.jose.crypto.MACVerifier;
-import com.nimbusds.jose.crypto.RSASSAVerifier;
-import com.nimbusds.jose.jwk.ECKey;
-import com.nimbusds.jose.jwk.JWK;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.OctetSequenceKey;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-import hudson.Extension;
-import hudson.model.User;
-import hudson.security.SecurityRealm;
-import hudson.tasks.Mailer;
+import hudson.init.InitMilestone;
+import hudson.init.Initializer;
+import hudson.init.Terminator;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
+import hudson.util.PluginServletFilter;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.net.URL;
-import java.security.interfaces.ECPublicKey;
-import java.security.interfaces.RSAPublicKey;
-import java.text.ParseException;
-import java.time.Duration;
-import java.util.Collection;
-import java.util.Date;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.List;
-import java.util.Set;
+import java.util.UUID;
+import jenkins.model.Jenkins;
 import jenkins.security.SecurityListener;
-import jenkins.util.HttpServletFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.core.userdetails.User;
 
-/**
- * The request filter that validate JWT given as Bearer token
- */
-@Extension(ordinal = 200)
-public class JwtBearerTokenFilter implements HttpServletFilter {
-
-    /**
-     * Logger
-     */
+/** Authentication is scoped to the downstream filter chain, never written into a browser session. */
+public final class JwtBearerTokenFilter implements Filter {
     private static final Logger LOG = LoggerFactory.getLogger(JwtBearerTokenFilter.class);
+    private static final JwtBearerTokenFilter INSTANCE = new JwtBearerTokenFilter();
+    private static final String ACTIVE = JwtBearerTokenFilter.class.getName() + ".active";
+    private static final String SCHEME = "Bearer";
+    private static final int MAX_TOKEN_LENGTH = 16384;
 
-    public static final String BEARER_PREFIX = "Bearer ";
-    private static final long DEFAULT_CLOCK_SKEW_SECONDS = 60;
+    private record ActiveRequest(JwtBearerTokenAuthentication authentication, String method, String path) {
+        boolean matches(HttpServletRequest request) {
+            return authentication == Jenkins.getAuthentication2()
+                    && method.equals(request.getMethod())
+                    && path.equals(request.getRequestURI());
+        }
+    }
 
-    // JWKS Cache configuration
-    private static final Duration JWKS_CACHE_EXPIRATION = Duration.ofMinutes(5);
-    private static final Cache<String, JWKSet> JWKS_CACHE =
-            Caffeine.newBuilder().expireAfterWrite(JWKS_CACHE_EXPIRATION).build();
+    @Initializer(after = InitMilestone.PLUGINS_STARTED)
+    public static void register() throws ServletException {
+        PluginServletFilter.addFilter(INSTANCE);
+    }
+
+    @Terminator
+    public static void unregister() throws ServletException {
+        PluginServletFilter.removeFilter(INSTANCE);
+    }
 
     @Override
-    public boolean handle(HttpServletRequest httpRequest, HttpServletResponse httpResponse)
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
+        // The crumb exclusion already wrapped this POST in its verified, request-local ACL context.
+        if (request instanceof HttpServletRequest req
+                && response instanceof HttpServletResponse rsp
+                && !(req.getAttribute(ACTIVE) instanceof ActiveRequest active && active.matches(req))
+                && process(req, rsp, chain)) {
+            return;
+        }
+        chain.doFilter(request, response);
+    }
 
-        String requestURI = httpRequest.getRequestURI();
-
+    /** Returns false only when normal Jenkins handling (including CSRF validation) should continue. */
+    static boolean process(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+            throws IOException, ServletException {
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
-        if (!config.anyMatch(requestURI)) {
-            LOG.trace("Request URI '{}' does not match any protected paths - skipping JWT filter", requestURI);
+        String path = request.getRequestURI();
+        List<Issuer> policies = config.getIssuers().stream().filter(i -> i.matchesPath(path)).toList();
+        ProtectedResourceMetadata resource = config.findProtectedResource(path, request.getContextPath());
+        if (policies.isEmpty() && resource == null) {
             return false;
         }
 
-        // Check if this is an API request with Bearer token
-        // If not, just continue the filters
-        String authHeader = httpRequest.getHeader("Authorization");
-        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
+        var headers = request.getHeaders("Authorization");
+        List<String> values = headers == null ? List.of() : Collections.list(headers);
+        String bearer = values.stream().filter(JwtBearerTokenFilter::isBearer).findFirst().orElse(null);
+        var current = Jenkins.getAuthentication2();
+        if (bearer == null
+                && policies.stream().noneMatch(Issuer::isRequireBearer)
+                && (resource == null || (current.isAuthenticated() && !ACL.isAnonymous2(current)))) {
             return false;
         }
 
-        LOG.trace("Processing JWT Bearer token for: {}", requestURI);
-
-        // Extract and validate JWT token
-        String token = authHeader.substring(BEARER_PREFIX.length());
-        boolean skipJwtValidation =
-                Boolean.TRUE.equals(httpRequest.getAttribute(JwtBearerTokenCrumbExclusion.class.getName()));
-        Authentication authentication = validateJwtToken(skipJwtValidation, token, requestURI);
-
-        if (authentication != null) {
-
-            // Set authentication context
-            SecurityContextHolder.getContext().setAuthentication(authentication);
-            LOG.info("JWT Bearer token authenticated user '{}' for path '{}'", authentication.getName(), requestURI);
-            return false; // Continue filter chain
-        }
-
-        // Continue filters
-        LOG.warn("JWT Bearer token validation failed - continuing with normal auth");
-        return false;
-    }
-
-    /**
-     * Verifies the signature of a signed JWT using JWKS from the specified issuer.
-     */
-    public static boolean verifyJwtSignature(SignedJWT signedJWT, Issuer issuer) {
-        try {
-            JWSHeader header = signedJWT.getHeader();
-            String keyId = header.getKeyID();
-
-            // Get the JWK
-            JWK jwk = getJwkForVerification(keyId, issuer);
-            if (jwk == null) {
-                LOG.debug("No JWK found for key ID: {} from issuer: {}", keyId, issuer.getJwksUrl());
-                return false;
-            }
-
-            // Reject expired token
-            JWTClaimsSet claimsSet = signedJWT.getJWTClaimsSet();
-            Date expirationTime = claimsSet.getExpirationTime();
-            if (expirationTime != null && expirationTime.before(new Date())) {
-                LOG.warn("JWT token has expired: {}", expirationTime);
-                return false;
-            }
-
-            // Validate issued at time (with clock skew tolerance)
-            Date issuedAt = claimsSet.getIssueTime();
-            if (issuedAt != null) {
-                long clockSkewMillis = DEFAULT_CLOCK_SKEW_SECONDS * 1000;
-                Date now = new Date();
-                if (issuedAt.getTime() > now.getTime() + clockSkewMillis) {
-                    LOG.warn(
-                            "JWT token issued in the future (allowed clock skew: {}s): {}",
-                            DEFAULT_CLOCK_SKEW_SECONDS,
-                            issuedAt);
-                    return false;
-                }
-            }
-
-            // Verify signature
-            JWSVerifier verifier = createVerifier(jwk);
-            return signedJWT.verify(verifier);
-
-        } catch (Exception e) {
-            LOG.warn("JWT signature verification error for issuer: " + issuer.getJwksUrl(), e);
-            return false;
-        }
-    }
-
-    /**
-     * Gets the appropriate JWK for verification from JWKS of the specified issuer.
-     */
-    private static JWK getJwkForVerification(String keyId, Issuer issuer) {
-        try {
-            String jwksUrl = issuer.getJwksUrl();
-
-            if (jwksUrl == null || jwksUrl.trim().isEmpty()) {
-                LOG.warn("JWKS URL not configured for issuer. Please configure it in Jenkins Global Configuration.");
-                return null;
-            }
-
-            JWKSet jwkSet = getJwks(jwksUrl);
-            if (jwkSet == null) {
-                LOG.warn("Failed to fetch JWKS from: {}", jwksUrl);
-                return null;
-            }
-            LOG.debug(
-                    "JWKS fetched successfully from {}, contains {} keys",
-                    jwksUrl,
-                    jwkSet.getKeys().size());
-
-            // Find key by ID or use first available key
-            JWK jwk = null;
-            if (keyId != null) {
-                LOG.debug("Looking for key with ID: {}", keyId);
-                jwk = jwkSet.getKeyByKeyId(keyId);
-                if (jwk != null) {
-                    LOG.debug("Found key with matching ID: {}", keyId);
-                } else {
-                    LOG.debug("No key found with ID: {}", keyId);
-                }
-            }
-
-            if (jwk == null && !jwkSet.getKeys().isEmpty()) {
-                // If no key ID specified or key not found, try the first key
-                jwk = jwkSet.getKeys().get(0);
-                LOG.debug("Using first available JWK for verification");
-            }
-
-            return jwk;
-
-        } catch (Exception e) {
-            LOG.warn("Failed to get JWK for verification from issuer: " + issuer.getJwksUrl(), e);
-            return null;
-        }
-    }
-
-    /**
-     * Gets the JWK set with caching support (5-minute TTL)
-     */
-    private static JWKSet getJwks(String url) {
-        try {
-            LOG.debug("Getting JWKS from cache or fetching from: {}", url);
-            return JWKS_CACHE.get(url, jwksUrl -> {
-                try {
-                    LOG.info("Cache miss - fetching JWKS from: {}", jwksUrl);
-                    JWKSet jwkSet = JWKSet.load(new URL(jwksUrl));
-                    if (jwkSet != null && !jwkSet.getKeys().isEmpty()) {
-                        return jwkSet;
-                    }
-                    LOG.warn("JWKS endpoint returned empty key set: {}", jwksUrl);
-                    return null;
-                } catch (IOException | ParseException e) {
-                    LOG.warn("Failed to fetch JWKS from: {}", jwksUrl, e);
-                    return null;
-                }
-            });
-        } catch (Exception e) {
-            LOG.warn("Error accessing JWKS cache for URL: {}", url, e);
-            return null;
-        }
-    }
-
-    /**
-     * Creates appropriate JWS verifier based on key type and algorithm.
-     */
-    private static JWSVerifier createVerifier(JWK jwk) throws JOSEException {
-        if (jwk instanceof RSAKey rsaKey) {
-            RSAPublicKey publicKey = rsaKey.toRSAPublicKey();
-            return new RSASSAVerifier(publicKey);
-        } else if (jwk instanceof ECKey ecKey) {
-            ECPublicKey publicKey = ecKey.toECPublicKey();
-            return new ECDSAVerifier(publicKey);
-
-        } else if (jwk instanceof OctetSequenceKey hsKey) {
-            byte[] secretKey = hsKey.toByteArray();
-            return new MACVerifier(secretKey);
-
+        String requestId = UUID.randomUUID().toString();
+        response.setHeader("X-Jenkins-JWT-Request-Id", requestId);
+        JwtAuthenticator.Decision decision;
+        if (bearer == null) {
+            decision = JwtAuthenticator.Decision.denied("missing_token");
+        } else if (values.size() != 1 || bearer.length() > MAX_TOKEN_LENGTH + SCHEME.length() + 1) {
+            decision = JwtAuthenticator.Decision.denied("invalid_header");
         } else {
-            LOG.debug("Unsupported JWK type: {}", jwk.getClass().getName());
-            throw new IllegalArgumentException(
-                    "Unsupported JWK type: " + jwk.getClass().getName());
+            String token = bearer.substring(SCHEME.length()).strip();
+            decision = JwtAuthenticator.authenticate(token, request.getMethod(), policies);
         }
-    }
-
-    /**
-     * Validates JWT token and returns Authentication object if valid.
-     * Tries each issuer that matches the request path until one validates successfully.
-     */
-    private Authentication validateJwtToken(boolean skipJwtValidation, String tokenString, String requestURI) {
-        try {
-            LOG.debug("Starting JWT token validation for URI: {}", requestURI);
-
-            // Parse JWT token once
-            SignedJWT signedJWT = SignedJWT.parse(tokenString);
-            JWTClaimsSet claimsSet = signedJWT.getJWTClaimsSet();
-            LOG.debug(
-                    "JWT parsed successfully. Subject: {}, Issuer: {}", claimsSet.getSubject(), claimsSet.getIssuer());
-
-            // Get configuration
-            JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
-            if (config == null) {
-                LOG.warn("JWT Bearer Token configuration not available");
-                return null;
+        JwtBearerTokenAuthentication auth = decision.authentication();
+        if (auth == null) {
+            if ("account_rejected".equals(decision.reason())) {
+                SecurityListener.fireFailedToAuthenticate(decision.identity().username());
             }
-
-            // Get all issuers that match the request path
-            List<Issuer> matchingIssuers = config.getIssuers().stream()
-                    .filter(issuer -> issuer.matchesPath(requestURI))
-                    .toList();
-
-            if (matchingIssuers.isEmpty()) {
-                LOG.warn("No issuers match the request path: {}", requestURI);
-                return null;
-            }
-
-            // Try each matching issuer until one validates successfully
-            for (Issuer issuer : matchingIssuers) {
-                LOG.debug(
-                        "Trying issuer with JWKS URL: {} and audience: {}",
-                        issuer.getJwksUrl(),
-                        issuer.getAllowedAudience());
-
-                // Validate claims (expiration, audience, issuer) for this issuer
-                if (!validateTokenClaims(claimsSet, issuer)) {
-                    LOG.warn("JWT token claims validation failed for issuer: {}", issuer.getJwksUrl());
-                    continue; // Try next issuer
-                }
-
-                if (skipJwtValidation) {
-                    LOG.info("Skipping JWT signature validation due to request attribute from crumb");
-                } else {
-                    LOG.info("Performing JWT signature validation for issuer: {}", issuer.getJwksUrl());
-                    // Validate token signature for this issuer
-                    if (!verifyJwtSignature(signedJWT, issuer)) {
-                        LOG.warn("JWT token signature validation failed for issuer: {}", issuer.getJwksUrl());
-                        continue; // Try next issuer
-                    }
-                }
-
-                // This issuer validated successfully
-                LOG.info("JWT token validated successfully with issuer: {}", issuer.getJwksUrl());
-
-                // Extract user information
-                String username = extractUsername(claimsSet, issuer);
-                if (username == null || username.isEmpty()) {
-                    LOG.warn("Unable to extract username from JWT token");
-                    continue; // Try next issuer
-                }
-                Collection<GrantedAuthority> authorities;
-                if (issuer.isGroupsFromSecurityRealm()) {
-                    authorities = authoritiesFromSecurityRealm(username);
-                    if (authorities == null) {
-                        continue; // Try next issuer
-                    }
-                } else {
-                    String name = extractName(claimsSet, issuer);
-                    String email = extractEmail(claimsSet, issuer);
-
-                    // Extract authorities/groups
-                    authorities = extractAuthorities(claimsSet, issuer);
-                    if (authorities == null) {
-                        continue; // Try next issuer
-                    }
-
-                    // Create or update Jenkins user
-                    ensureUserExists(username, name, email);
-                }
-                LOG.debug("Extracted username: {} with {} authorities", username, authorities.size());
-
-                LOG.debug(
-                        "JWT validation completed successfully for user: {} with issuer: {}",
-                        username,
-                        issuer.getJwksUrl());
-                return new JwtBearerTokenAuthentication(username, authorities);
-            }
-
-            LOG.debug("JWT token validation failed for all matching issuers");
-            return null;
-
-        } catch (ParseException e) {
-            LOG.warn("Failed to parse JWT token", e);
-            return null;
-        } catch (Exception e) {
-            LOG.warn("JWT token validation error", e);
-            return null;
-        }
-    }
-
-    /**
-     * Validates JWT token claims (audience, etc.) for the specified issuer.
-     */
-    private boolean validateTokenClaims(JWTClaimsSet claimsSet, Issuer issuer) {
-        try {
-
-            // Validate audience
-            String expectedAudience = issuer.getAllowedAudience();
-
-            if (expectedAudience == null || expectedAudience.trim().isEmpty()) {
-                LOG.warn(
-                        "Allowed audience not configured for issuer: {}. Audience validation will be skipped. Configure an audience in Jenkins Global Configuration to restrict tokens to this resource server.",
-                        issuer.getJwksUrl());
-                return true;
-            }
-
-            List<String> audiences = claimsSet.getAudience();
-            if (audiences == null || !audiences.contains(expectedAudience)) {
-                LOG.warn(
-                        "JWT token audience validation failed for issuer: {} - Expected: {}, Found: {}",
-                        issuer.getJwksUrl(),
-                        expectedAudience,
-                        audiences);
-                return false;
-            }
+            BearerChallenge.reject(response, resource, decision.reason());
+            audit(request, requestId, decision, response.getStatus(), decision.reason());
             return true;
-
-        } catch (Exception e) {
-            LOG.warn("JWT claims validation failed with exception for issuer: " + issuer.getJwksUrl(), e);
-            return false;
         }
+
+        boolean completed = false;
+        try (ACLContext context = ACL.as2(auth)) {
+            request.setAttribute(ACTIVE, new ActiveRequest(auth, request.getMethod(), path));
+            SecurityListener.fireAuthenticated2(new User(auth.getName(), "", auth.getAuthorities()));
+            chain.doFilter(request, response);
+            completed = true;
+        } finally {
+            request.removeAttribute(ACTIVE);
+            int status = completed ? response.getStatus() : 0;
+            audit(request, requestId, decision, status, completed ? "completed" : "error");
+        }
+        return true;
     }
 
-    /**
-     * Extracts username from JWT claims using configured claim name.
-     */
-    private String extractUsername(JWTClaimsSet claimsSet, Issuer issuer) {
-        try {
-            Object username = claimsSet.getClaim(issuer.getEffectiveUsernameClaim());
-            return username != null ? username.toString() : null;
-        } catch (Exception e) {
-            LOG.debug("Failed to extract {} from JWT", issuer.getEffectiveUsernameClaim(), e);
-            return null;
-        }
+    private static boolean isBearer(String header) {
+        int length = SCHEME.length();
+        return header.regionMatches(true, 0, SCHEME, 0, length)
+                && (header.length() == length || Character.isWhitespace(header.charAt(length)));
     }
 
-    /**
-     * Extracts email from JWT claims using configured claim name.
-     */
-    private String extractEmail(JWTClaimsSet claimsSet, Issuer issuer) {
-        try {
-            Object email = claimsSet.getClaim(issuer.getEffectiveEmailClaim());
-            return email != null ? email.toString() : null;
-        } catch (Exception e) {
-            LOG.debug("Failed to extract {} from JWT", issuer.getEffectiveEmailClaim(), e);
-            return null;
-        }
+    private static void audit(
+            HttpServletRequest request,
+            String requestId,
+            JwtAuthenticator.Decision decision,
+            int status,
+            String result) {
+        JwtAuthenticator.Identity identity = decision.identity();
+        LOG.info(
+                "jwt request={} method={} path={} issuer={} client={} actor={} user={} result={} status={}",
+                requestId,
+                safe(request.getMethod()),
+                safe(request.getRequestURI()),
+                identity == null ? "-" : safe(identity.issuer()),
+                identity == null ? "-" : safe(identity.client()),
+                identity == null ? "-" : safe(identity.actor()),
+                identity == null ? "-" : safe(identity.username()),
+                result,
+                status);
     }
 
-    /**
-     * Extracts name from JWT claims using configured claim name.
-     */
-    private String extractName(JWTClaimsSet claimsSet, Issuer issuer) {
-        try {
-            Object nameValue = claimsSet.getClaim(issuer.getEffectiveNameClaim());
-            return nameValue != null ? nameValue.toString() : null;
-        } catch (Exception e) {
-            LOG.debug("Failed to extract {} from JWT", issuer.getEffectiveNameClaim(), e);
-            return null;
+    private static String safe(String value) {
+        if (value == null) {
+            return "-";
         }
-    }
-
-    /**
-     * Extracts authorities/groups from JWT claims using configured claim name.
-     *
-     * <p>The groups claim can be missing, a string (one group) or a list of strings. A token without the claim gets
-     * only the {@code authenticated} authority.
-     *
-     * @return the authorities, or null if the groups claim has an other type
-     */
-    private Collection<GrantedAuthority> extractAuthorities(JWTClaimsSet claimsSet, Issuer issuer) {
-        String claimName = issuer.getEffectiveGroupsClaim();
-        Object groupsClaim = claimsSet.getClaim(claimName);
-        Set<GrantedAuthority> authorities = new HashSet<>();
-        if (groupsClaim instanceof String group) {
-            authorities.add(new SimpleGrantedAuthority(group));
-        } else if (groupsClaim instanceof Collection<?> groups) {
-            for (Object group : groups) {
-                if (!(group instanceof String name)) {
-                    LOG.warn("Ignoring JWT token: the groups claim '{}' has an item that is not a string", claimName);
-                    return null;
-                }
-                authorities.add(new SimpleGrantedAuthority(name));
-            }
-        } else if (groupsClaim != null) {
-            LOG.warn(
-                    "Ignoring JWT token: the groups claim '{}' is a {}, not a string or a list of strings",
-                    claimName,
-                    groupsClaim.getClass().getSimpleName());
-            return null;
-        }
-        // A token without a groups claim still identifies an authenticated user
-        authorities.add(SecurityRealm.AUTHENTICATED_AUTHORITY2);
-        return authorities;
-    }
-
-    /**
-     * Gets the authorities of an existing user from the security realm, in the same way as Jenkins core does for an
-     * API token. For a security realm that cannot look up users (such as SAML), this falls back to the groups that
-     * Jenkins recorded at the last login of the user.
-     *
-     * @return the authorities, or null if the user is not known or cannot log in
-     */
-    private Collection<GrantedAuthority> authoritiesFromSecurityRealm(String username) {
-        User user = User.getById(username, false);
-        if (user == null) {
-            LOG.warn("Ignoring JWT token: user '{}' is not known to Jenkins", username);
-            return null;
-        }
-        UserDetails details;
-        try {
-            details = user.getUserDetailsForImpersonation2();
-        } catch (UsernameNotFoundException e) {
-            LOG.warn("Ignoring JWT token: the security realm does not know user '{}'", username);
-            LOG.debug("The security realm cannot load user '{}'", username, e);
-            return null;
-        }
-        if (!details.isEnabled() || !details.isAccountNonLocked() || !details.isAccountNonExpired()) {
-            LOG.warn("Ignoring JWT token: user '{}' is disabled, locked or expired", username);
-            return null;
-        }
-        SecurityListener.fireAuthenticated2(details);
-
-        Set<GrantedAuthority> authorities = new HashSet<>(details.getAuthorities());
-        authorities.add(SecurityRealm.AUTHENTICATED_AUTHORITY2);
-        return authorities;
-    }
-
-    /**
-     * Ensures the user exists in Jenkins user database.
-     */
-    private void ensureUserExists(String username, String name, String email) {
-        try {
-            User user = User.getById(username, true);
-            if (user != null) {
-                updateUserProperties(user, name, email);
-            }
-        } catch (Exception e) {
-            LOG.debug("Failed to create/update user: {}", username, e);
-        }
-    }
-
-    /**
-     * Updates user properties from JWT claims.
-     */
-    private void updateUserProperties(User user, String name, String email) {
-        try {
-            if (email != null && !email.trim().isEmpty()) {
-                user.addProperty(new Mailer.UserProperty(email));
-            }
-            if (name != null && !name.trim().isEmpty()) {
-                user.setFullName(name);
-            }
-            user.save();
-        } catch (Exception e) {
-            LOG.debug("Failed to update user properties", e);
-        }
+        return value.substring(0, Math.min(512, value.length())).replaceAll("[\\p{C}\\p{Z}=]", "_");
     }
 }

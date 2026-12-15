@@ -57,16 +57,8 @@
   <dependencies>
     <dependency>
       <groupId>io.jenkins.plugins</groupId>
-      <artifactId>caffeine-api</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>io.jenkins.plugins</groupId>
       <artifactId>nimbus-jose-jwt-api</artifactId>
       <version>10.11.1-19.v408a_c5066329</version>
-    </dependency>
-    <dependency>
-      <groupId>org.jenkins-ci.plugins</groupId>
-      <artifactId>mailer</artifactId>
     </dependency>
     <dependency>
       <groupId>com.github.dasniko</groupId>

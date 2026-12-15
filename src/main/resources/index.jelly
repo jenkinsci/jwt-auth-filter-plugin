@@ -1,4 +1,5 @@
 <?jelly escape-by-default='true'?>
 <div>
-    JWT Auth Filter Plugin provides an auth/authz filter that validate incoming JWT tokens (as Bearer token) and authenticate/authorize users based on access token content.
+    Authenticates signed JWT access tokens on configured Jenkins routes and checks required scopes
+    before applying Jenkins permissions.
 </div>

@@ -75,6 +75,15 @@ class ConfigurationAsCodeTest {
                 issuer1.isGroupsFromSecurityRealm(),
                 "First issuer groupsFromSecurityRealm should be loaded from configuration-as-code.yml");
 
+        assertEquals("https://keycloak-casc-test.example.com/realms/jenkins", issuer1.getExpectedIssuer());
+        assertEquals("jobs.read jobs.build", issuer1.getRequiredScopes());
+        assertEquals("POST", issuer1.getAllowedMethods());
+        assertEquals("PS256", issuer1.getSigningAlgorithm());
+        assertEquals("token_use=access", issuer1.getAccessTokenMarker());
+        assertEquals("permissions", issuer1.getScopeClaim());
+        assertEquals("builders,readers", issuer1.getAllowedGroups());
+        assertTrue(issuer1.isRequireBearer());
+
         // Verify second issuer
         Issuer issuer2 = issuers.get(1);
         assertEquals(
@@ -89,6 +98,11 @@ class ConfigurationAsCodeTest {
                 "/**/api/**",
                 issuer2.getProtectedPaths(),
                 "Second issuer protected paths should be loaded from configuration-as-code.yml");
+        assertEquals("RS256", issuer2.getSigningAlgorithm());
+        assertEquals("GET", issuer2.getAllowedMethods());
+        assertEquals("scope", issuer2.getScopeClaim());
+        assertFalse(issuer2.isRequireBearer());
+        assertEquals("sub", issuer2.getEffectiveUsernameClaim());
         assertNull(issuer2.getUsernameClaim(), "Second issuer username claim should be null (use default)");
         assertNull(issuer2.getNameClaim(), "Second issuer name claim should be null (use default)");
         assertNull(issuer2.getEmailClaim(), "Second issuer email claim should be null (use default)");
@@ -99,7 +113,7 @@ class ConfigurationAsCodeTest {
 
     @Test
     @ConfiguredWithCode("configuration-as-code-optional-audience.yml")
-    void shouldSupportConfigurationAsCodeWhenAllowedAudienceIsMissing(JenkinsConfiguredWithCodeRule jenkinsRule) {
+    void legacyPolicyWithoutAudienceLoadsButCannotAuthenticate(JenkinsConfiguredWithCodeRule jenkinsRule) {
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
         assertNotNull(config, "Configuration instance should not be null");
 
@@ -112,6 +126,7 @@ class ConfigurationAsCodeTest {
                 "https://keycloak-casc-test.example.com/realms/jenkins/protocol/openid-connect/certs",
                 issuer1.getJwksUrl(),
                 "First issuer JWKS URL should be loaded from configuration-as-code-optional-audience.yml");
+        assertFalse(TokenPolicy.matchesIssuer("issuer", issuer1.getAllowedAudience(), "issuer", List.of("aud")));
         assertNull(
                 issuer1.getAllowedAudience(),
                 "First issuer allowed audience should be null when omitted in configuration-as-code-optional-audience.yml");

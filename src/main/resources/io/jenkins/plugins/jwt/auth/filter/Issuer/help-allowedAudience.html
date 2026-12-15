@@ -1,7 +1,4 @@
 <div>
-    The expected audience value that must be present in the JWT token's "aud" claim for the token to be accepted.
-    This field is optional.
-    <p><strong>Security Note:</strong> This prevents JWT tokens intended for other applications from being
-        accepted by Jenkins. If this field is left empty, Jenkins will skip audience validation and accept any token
-        from the configured issuer that passes the other checks.</p>
+    Supply the audience dedicated to this Jenkins resource. The token must contain this exact value in
+    <code>aud</code>. Missing or blank configuration rejects bearer authentication.
 </div>
