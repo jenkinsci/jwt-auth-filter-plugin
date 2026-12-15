@@ -253,8 +253,8 @@ class GroupsFromSecurityRealmTest {
 
     private static void configure(JenkinsRule jenkinsRule, boolean groupsFromSecurityRealm) throws Exception {
         String basePath = jenkinsRule.getURL().getPath().replaceAll("/$", "");
-        Issuer issuer = new TestIssuer(
-                ISSUER, AUDIENCE, basePath + "/**/api/**", url -> new JWKSet(signingKey.toPublicJWK()));
+        Issuer issuer =
+                new TestIssuer(ISSUER, AUDIENCE, basePath + "/**/api/**", url -> new JWKSet(signingKey.toPublicJWK()));
         issuer.setAllowedGroups(GROUP + ",other-group");
         User.getById(KNOWN_USER, true).save();
         issuer.setUsernameClaim("email");

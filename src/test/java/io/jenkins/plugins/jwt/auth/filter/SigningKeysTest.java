@@ -43,7 +43,8 @@ class SigningKeysTest {
         AtomicLong time = new AtomicLong();
         AtomicInteger calls = new AtomicInteger();
         RSAKey key = signingKey.toPublicJWK();
-        RSAKey rotated = new RSAKey.Builder(key.toRSAPublicKey()).keyID("rotated").build();
+        RSAKey rotated =
+                new RSAKey.Builder(key.toRSAPublicKey()).keyID("rotated").build();
         SigningKeys keys = new SigningKeys(
                 url -> {
                     int attempt = calls.incrementAndGet();

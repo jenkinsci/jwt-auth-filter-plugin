@@ -294,7 +294,10 @@ class KeycloakIntegrationTest {
                         .issueTime(new Date(System.currentTimeMillis() - 7_200_000))
                         .expirationTime(new Date(System.currentTimeMillis() - 3_600_000))
                         .build());
-        assertEquals("invalid_time", JwtAuthenticator.authenticate(expiredToken, "GET", List.of(policy)).reason());
+        assertEquals(
+                "invalid_time",
+                JwtAuthenticator.authenticate(expiredToken, "GET", List.of(policy))
+                        .reason());
         HttpResponse<String> response = sendRequestWithResponse(jenkinsRule.getURL() + "whoAmI/api/json", expiredToken);
 
         String expectedMetadataUrl = trimTrailingSlash(jenkinsRule.getURL().toString())

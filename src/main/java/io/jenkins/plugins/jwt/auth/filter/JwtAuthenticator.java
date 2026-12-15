@@ -122,7 +122,9 @@ final class JwtAuthenticator {
 
         Collection<?> groups;
         if (details != null && issuer.isGroupsFromSecurityRealm()) {
-            groups = details.getAuthorities().stream().map(GrantedAuthority::getAuthority).toList();
+            groups = details.getAuthorities().stream()
+                    .map(GrantedAuthority::getAuthority)
+                    .toList();
         } else {
             Object value = claims.getClaim(issuer.getEffectiveGroupsClaim());
             if (value instanceof Collection<?> list) {

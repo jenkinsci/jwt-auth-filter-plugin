@@ -78,7 +78,8 @@ final class SigningKeys {
         if (key == null
                 || key.isPrivate()
                 || !ALGORITHMS.contains(algorithm)
-                || (key.getAlgorithm() != null && !algorithm.equals(key.getAlgorithm().getName()))
+                || (key.getAlgorithm() != null
+                        && !algorithm.equals(key.getAlgorithm().getName()))
                 || (key.getKeyUse() != null && !KeyUse.SIGNATURE.equals(key.getKeyUse()))
                 || (key.getKeyOperations() != null && !key.getKeyOperations().contains(KeyOperation.VERIFY))) {
             return null;

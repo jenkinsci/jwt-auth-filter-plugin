@@ -67,7 +67,8 @@ public final class JwtBearerTokenFilter implements Filter {
             throws IOException, ServletException {
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
         String path = request.getRequestURI();
-        List<Issuer> policies = config.getIssuers().stream().filter(i -> i.matchesPath(path)).toList();
+        List<Issuer> policies =
+                config.getIssuers().stream().filter(i -> i.matchesPath(path)).toList();
         ProtectedResourceMetadata resource = config.findProtectedResource(path, request.getContextPath());
         if (policies.isEmpty() && resource == null) {
             return false;
@@ -75,7 +76,10 @@ public final class JwtBearerTokenFilter implements Filter {
 
         var headers = request.getHeaders("Authorization");
         List<String> values = headers == null ? List.of() : Collections.list(headers);
-        String bearer = values.stream().filter(JwtBearerTokenFilter::isBearer).findFirst().orElse(null);
+        String bearer = values.stream()
+                .filter(JwtBearerTokenFilter::isBearer)
+                .findFirst()
+                .orElse(null);
         var current = Jenkins.getAuthentication2();
         if (bearer == null
                 && policies.stream().noneMatch(Issuer::isRequireBearer)

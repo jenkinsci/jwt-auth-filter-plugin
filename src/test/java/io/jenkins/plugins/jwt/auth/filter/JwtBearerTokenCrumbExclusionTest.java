@@ -158,7 +158,8 @@ class JwtBearerTokenCrumbExclusionTest {
         assertSame(downstream, thrown);
         assertSame(previous, Jenkins.getAuthentication2());
         assertEquals(1, calls.get());
-        Events events = jenkinsRule.jenkins.getExtensionList(SecurityListener.class).get(Events.class);
+        Events events =
+                jenkinsRule.jenkins.getExtensionList(SecurityListener.class).get(Events.class);
         assertEquals(1, events.calls);
     }
 
@@ -216,14 +217,17 @@ class JwtBearerTokenCrumbExclusionTest {
         String token = sign(first, "jobs.read");
         assertEquals(
                 "invalid_signature",
-                JwtAuthenticator.authenticate(token, "POST", List.of(signingIssuer, claimsIssuer)).reason());
+                JwtAuthenticator.authenticate(token, "POST", List.of(signingIssuer, claimsIssuer))
+                        .reason());
         assertEquals(
                 "no_unique_policy",
-                JwtAuthenticator.authenticate(token, "GET", List.of(claimsIssuer)).reason());
+                JwtAuthenticator.authenticate(token, "GET", List.of(claimsIssuer))
+                        .reason());
         claimsIssuer.setSigningAlgorithm("PS256");
         assertEquals(
                 "invalid_profile",
-                JwtAuthenticator.authenticate(token, "POST", List.of(claimsIssuer)).reason());
+                JwtAuthenticator.authenticate(token, "POST", List.of(claimsIssuer))
+                        .reason());
     }
 
     private static Issuer signingPolicy(String base, RSAKey key) {
@@ -272,9 +276,10 @@ class JwtBearerTokenCrumbExclusionTest {
                     case "getAttribute" -> attributes.get(args[0]);
                     case "setAttribute" -> attributes.put((String) args[0], args[1]);
                     case "removeAttribute" -> attributes.remove(args[0]);
-                    case "getHeaders" -> authHeader == null
-                            ? Collections.emptyEnumeration()
-                            : Collections.enumeration(List.of(authHeader));
+                    case "getHeaders" ->
+                        authHeader == null
+                                ? Collections.emptyEnumeration()
+                                : Collections.enumeration(List.of(authHeader));
                     case "getHeader" -> "Authorization".equalsIgnoreCase((String) args[0]) ? authHeader : null;
                     default -> defaultValue(method.getReturnType());
                 });
