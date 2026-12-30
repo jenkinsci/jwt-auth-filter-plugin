@@ -188,7 +188,7 @@ class JwtBearerTokenFilterConfigurationTest {
 
         assertEquals(FormValidation.Kind.WARNING, validation.kind);
         assertEquals(
-                "Allowed audience is empty. Audience validation will be skipped, which is less secure.",
+                "An empty audience rejects tokens in strict Bearer mode and skips audience validation otherwise.",
                 validation.getMessage());
     }
 

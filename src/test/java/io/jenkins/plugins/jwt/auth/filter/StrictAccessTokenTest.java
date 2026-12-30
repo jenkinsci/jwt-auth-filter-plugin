@@ -182,10 +182,14 @@ class StrictAccessTokenTest {
                     request(rule, "whoAmI/api/json", "Bearer malformed", false).statusCode());
 
             issuer.setExpectedIssuer(null);
-            assertEquals(401, request(rule, "whoAmI/api/json", "Bearer " + valid, false).statusCode());
+            assertEquals(
+                    401,
+                    request(rule, "whoAmI/api/json", "Bearer " + valid, false).statusCode());
             issuer.setExpectedIssuer(ISSUER);
             issuer.setAllowedAudience("");
-            assertEquals(401, request(rule, "whoAmI/api/json", "Bearer " + valid, false).statusCode());
+            assertEquals(
+                    401,
+                    request(rule, "whoAmI/api/json", "Bearer " + valid, false).statusCode());
             issuer.setAllowedAudience("wrong-audience");
             var second =
                     new Issuer("http://127.0.0.1:" + server.getAddress().getPort() + "/other-keys", AUDIENCE, "/**");

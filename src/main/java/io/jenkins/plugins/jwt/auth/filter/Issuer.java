@@ -274,7 +274,7 @@ public class Issuer implements Describable<Issuer> {
             Jenkins.get().checkPermission(Jenkins.ADMINISTER);
             if (value == null || value.trim().isEmpty()) {
                 return FormValidation.warning(
-                        "Allowed audience is empty. Audience validation will be skipped, which is less secure.");
+                        "An empty audience rejects tokens in strict Bearer mode and skips audience validation otherwise.");
             }
             return FormValidation.ok();
         }
