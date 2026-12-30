@@ -86,9 +86,10 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
 
         // Extract and validate JWT token
         String token = authHeader.substring(BEARER_PREFIX.length());
-        boolean skipJwtValidation =
-                Boolean.TRUE.equals(httpRequest.getAttribute(JwtBearerTokenCrumbExclusion.class.getName()));
-        Authentication authentication = validateJwtToken(skipJwtValidation, token, requestURI);
+        List<Issuer> matchingIssuers = config.getIssuers().stream()
+                .filter(issuer -> issuer.matchesPath(requestURI))
+                .toList();
+        Authentication authentication = validateJwtToken(token, matchingIssuers);
 
         if (authentication != null) {
 
@@ -98,8 +99,15 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
             return false; // Continue filter chain
         }
 
-        // Continue filters
-        LOG.warn("JWT Bearer token validation failed - continuing with normal auth");
+        if (matchingIssuers.stream().anyMatch(Issuer::isRequireBearerAccessToken)
+                && !config.isProtectedResource(requestURI, httpRequest.getContextPath())) {
+            httpResponse.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            httpResponse.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+            httpResponse.setContentType("application/json;charset=UTF-8");
+            httpResponse.getWriter().write("{\"error\":\"invalid_token\"}");
+            return true;
+        }
+        // Metadata-backed paths get their challenge from ProtectedResourceChallengeFilter.
         return false;
     }
 
@@ -250,32 +258,13 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
      * Validates JWT token and returns Authentication object if valid.
      * Tries each issuer that matches the request path until one validates successfully.
      */
-    private Authentication validateJwtToken(boolean skipJwtValidation, String tokenString, String requestURI) {
+    private Authentication validateJwtToken(String tokenString, List<Issuer> matchingIssuers) {
         try {
-            LOG.debug("Starting JWT token validation for URI: {}", requestURI);
-
             // Parse JWT token once
             SignedJWT signedJWT = SignedJWT.parse(tokenString);
             JWTClaimsSet claimsSet = signedJWT.getJWTClaimsSet();
             LOG.debug(
                     "JWT parsed successfully. Subject: {}, Issuer: {}", claimsSet.getSubject(), claimsSet.getIssuer());
-
-            // Get configuration
-            JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
-            if (config == null) {
-                LOG.warn("JWT Bearer Token configuration not available");
-                return null;
-            }
-
-            // Get all issuers that match the request path
-            List<Issuer> matchingIssuers = config.getIssuers().stream()
-                    .filter(issuer -> issuer.matchesPath(requestURI))
-                    .toList();
-
-            if (matchingIssuers.isEmpty()) {
-                LOG.warn("No issuers match the request path: {}", requestURI);
-                return null;
-            }
 
             // Try each matching issuer until one validates successfully
             for (Issuer issuer : matchingIssuers) {
@@ -290,15 +279,8 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
                     continue; // Try next issuer
                 }
 
-                if (skipJwtValidation) {
-                    LOG.info("Skipping JWT signature validation due to request attribute from crumb");
-                } else {
-                    LOG.info("Performing JWT signature validation for issuer: {}", issuer.getJwksUrl());
-                    // Validate token signature for this issuer
-                    if (!verifyJwtSignature(signedJWT, issuer)) {
-                        LOG.warn("JWT token signature validation failed for issuer: {}", issuer.getJwksUrl());
-                        continue; // Try next issuer
-                    }
+                if (!verifyJwtSignature(signedJWT, issuer)) {
+                    continue;
                 }
 
                 // This issuer validated successfully
@@ -356,8 +338,30 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
     private boolean validateTokenClaims(JWTClaimsSet claimsSet, Issuer issuer) {
         try {
 
-            // Validate audience
+            String expectedIssuer = issuer.getExpectedIssuer();
+            boolean hasIssuer = expectedIssuer != null && !expectedIssuer.isBlank();
+            if (hasIssuer && !expectedIssuer.equals(claimsSet.getIssuer())) {
+                return false;
+            }
+
             String expectedAudience = issuer.getAllowedAudience();
+            if (issuer.isRequireBearerAccessToken()) {
+                Date now = new Date();
+                Date expiry = claimsSet.getExpirationTime();
+                Date notBefore = claimsSet.getNotBeforeTime();
+                String subject = claimsSet.getSubject();
+                if (!hasIssuer
+                        || expectedAudience == null
+                        || expectedAudience.isBlank()
+                        || !"Bearer".equals(claimsSet.getStringClaim("typ"))
+                        || subject == null
+                        || subject.isBlank()
+                        || expiry == null
+                        || !expiry.after(now)
+                        || (notBefore != null && notBefore.after(now))) {
+                    return false;
+                }
+            }
 
             if (expectedAudience == null || expectedAudience.trim().isEmpty()) {
                 LOG.warn(

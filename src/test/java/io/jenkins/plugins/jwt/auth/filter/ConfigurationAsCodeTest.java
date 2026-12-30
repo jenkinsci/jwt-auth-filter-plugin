@@ -71,6 +71,8 @@ class ConfigurationAsCodeTest {
                 "roles",
                 issuer1.getGroupsClaim(),
                 "First issuer groups claim should be loaded from configuration-as-code.yml");
+        assertEquals("https://keycloak-casc-test.example.com/realms/jenkins", issuer1.getExpectedIssuer());
+        assertTrue(issuer1.isRequireBearerAccessToken());
         assertTrue(
                 issuer1.isGroupsFromSecurityRealm(),
                 "First issuer groupsFromSecurityRealm should be loaded from configuration-as-code.yml");

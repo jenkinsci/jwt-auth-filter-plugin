@@ -1,6 +1,5 @@
 package io.jenkins.plugins.jwt.auth.filter;
 
-import com.nimbusds.jwt.SignedJWT;
 import hudson.Extension;
 import hudson.security.csrf.CrumbExclusion;
 import jakarta.servlet.FilterChain;
@@ -56,32 +55,8 @@ public class JwtBearerTokenCrumbExclusion extends CrumbExclusion {
             return false;
         }
 
-        // A Bearer token is present on a protected path.
-        String tokenString = authHeader.substring(JwtBearerTokenFilter.BEARER_PREFIX.length());
-        try {
-            SignedJWT signedJWT = SignedJWT.parse(tokenString);
-
-            // Get all issuers that match the request path
-            for (Issuer issuer : config.getIssuers()) {
-                if (issuer.matchesPath(requestURI)) {
-                    if (JwtBearerTokenFilter.verifyJwtSignature(signedJWT, issuer)) {
-                        LOG.info(
-                                "Valid JWT token found in request for issuer {}, excluding from Crumb",
-                                issuer.getJwksUrl());
-                        httpRequest.setAttribute(JwtBearerTokenCrumbExclusion.class.getName(), Boolean.TRUE);
-                        chain.doFilter(httpRequest, httpResponse);
-                        return true;
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to parse or verify JWT token from Authorization header", e);
-        }
-
-        // Bearer token present but invalid/expired: still drive the chain ourselves so the request
-        // reaches the HttpServletFilter phase (and the ProtectedResourceChallengeFilter 401 challenge)
-        // instead of being consumed by a lower-priority CrumbExclusion (e.g. the mcp-server Endpoint)
-        // that would serve it as anonymous and bypass the RFC 6750 challenge.
+        // JwtBearerTokenFilter checks the claims and signature together for each matching issuer.
+        // Forward even malformed tokens so that the appropriate filter can issue a challenge.
         chain.doFilter(httpRequest, httpResponse);
         return true;
     }

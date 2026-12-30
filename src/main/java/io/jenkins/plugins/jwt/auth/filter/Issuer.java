@@ -40,6 +40,8 @@ public class Issuer implements Describable<Issuer> {
 
     private String jwksUrl;
     private String allowedAudience;
+    private String expectedIssuer;
+    private boolean requireBearerAccessToken;
     private String protectedPaths;
     private String usernameClaim;
     private String nameClaim;
@@ -72,6 +74,24 @@ public class Issuer implements Describable<Issuer> {
     @DataBoundSetter
     public void setAllowedAudience(String allowedAudience) {
         this.allowedAudience = allowedAudience;
+    }
+
+    public String getExpectedIssuer() {
+        return expectedIssuer;
+    }
+
+    @DataBoundSetter
+    public void setExpectedIssuer(String expectedIssuer) {
+        this.expectedIssuer = expectedIssuer;
+    }
+
+    public boolean isRequireBearerAccessToken() {
+        return requireBearerAccessToken;
+    }
+
+    @DataBoundSetter
+    public void setRequireBearerAccessToken(boolean requireBearerAccessToken) {
+        this.requireBearerAccessToken = requireBearerAccessToken;
     }
 
     public String getProtectedPaths() {
