@@ -69,6 +69,8 @@ class JwtBearerTokenFilterConfigurationTest {
         issuer1.setEmailClaim("mail");
         issuer1.setGroupsClaim("roles");
         issuer1.setGroupsFromSecurityRealm(true);
+        issuer1.setExpectedIssuer("https://keycloak.example.com/realms/test");
+        issuer1.setRequireBearerAccessToken(true);
 
         Issuer issuer2 = new Issuer(
                 "https://keycloak2.example.com/realms/test/protocol/openid-connect/certs", "test-jenkins2", "/mcp/**");
@@ -96,6 +98,8 @@ class JwtBearerTokenFilterConfigurationTest {
         assertEquals("mail", savedIssuer1.getEmailClaim());
         assertEquals("roles", savedIssuer1.getGroupsClaim());
         assertTrue(savedIssuer1.isGroupsFromSecurityRealm());
+        assertEquals(issuer1.getExpectedIssuer(), savedIssuer1.getExpectedIssuer());
+        assertTrue(savedIssuer1.isRequireBearerAccessToken());
 
         Issuer savedIssuer2 = savedIssuers.get(1);
         assertEquals(
@@ -103,6 +107,7 @@ class JwtBearerTokenFilterConfigurationTest {
         assertEquals("test-jenkins2", savedIssuer2.getAllowedAudience());
         assertEquals("/mcp/**", savedIssuer2.getProtectedPaths());
         assertFalse(savedIssuer2.isGroupsFromSecurityRealm());
+        assertFalse(savedIssuer2.isRequireBearerAccessToken());
     }
 
     @Test
@@ -183,8 +188,22 @@ class JwtBearerTokenFilterConfigurationTest {
 
         assertEquals(FormValidation.Kind.WARNING, validation.kind);
         assertEquals(
-                "Allowed audience is empty. Audience validation will be skipped, which is less secure.",
+                "An empty audience rejects tokens in strict Bearer mode and skips audience validation otherwise.",
                 validation.getMessage());
+    }
+
+    @Test
+    void shouldMatchConfiguredIssuerExactlyWithoutRequiringStrictMode() throws Exception {
+        JwtBearerTokenFilter filter = new JwtBearerTokenFilter();
+        Issuer issuer = new Issuer("https://example.com/jwks", "", "/api/**");
+        issuer.setExpectedIssuer("https://example.com/realms/test");
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().subject("test-user");
+
+        assertFalse(invokeValidateTokenClaims(filter, claims.build(), issuer));
+        assertFalse(invokeValidateTokenClaims(
+                filter, claims.issuer(issuer.getExpectedIssuer() + "/").build(), issuer));
+        assertTrue(invokeValidateTokenClaims(
+                filter, claims.issuer(issuer.getExpectedIssuer()).build(), issuer));
     }
 
     @Test

@@ -3,8 +3,14 @@
   <f:entry title="JWKS URL" field="jwksUrl" description="URL to the JSON Web Key Set (JWKS) endpoint for JWT token signature verification.">
     <f:textbox checkMethod="post"/>
   </f:entry>
-  <f:entry title="Allowed Audience" field="allowedAudience" description="Optional expected audience in JWT 'aud' claim. Leaving it blank skips audience validation.">
+  <f:entry title="Expected issuer" field="expectedIssuer" description="Exact value of the JWT 'iss' claim, including the realm path.">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Allowed Audience" field="allowedAudience" description="Expected value in the JWT 'aud' claim. Required for strict Bearer access tokens.">
     <f:textbox checkMethod="post"/>
+  </f:entry>
+  <f:entry field="requireBearerAccessToken">
+    <f:checkbox title="Require a Bearer access token"/>
   </f:entry>
   <f:entry title="Protected paths" field="protectedPaths" description="Comma separated Ant-style patterns to match protected paths">
     <f:textbox default="/**/api/**" checkMethod="post"/>

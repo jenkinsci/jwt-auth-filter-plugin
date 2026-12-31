@@ -8,7 +8,7 @@ This is not a security realm plugin, but it set a user principal and authorities
 
 This plugin only cares about 'Bearer' token in the `Authorization` header that are JWTs.
 
-If validation fails for any reason (invalid token, expired, wrong audience, etc) the filter will ignore the token and let the request continue for other filers.
+By default, if validation fails, the filter ignores the token and lets the request continue to other filters.
 When `protectedResources` are configured with per-resource metadata, a dedicated challenge filter adds:
 
 ```text
@@ -86,6 +86,49 @@ In the Jenkins UI, `Scopes supported` is a comma-separated string (for example:
 
 The groups claim (`groupsClaim`, `groups` by default) can be missing, a string (one group) or a list of strings.
 Each token gets the `authenticated` authority. If the groups claim has an other type, or a list item is not a string, the plugin ignores the token.
+
+## Bearer access tokens
+
+Set `expectedIssuer` to match the JWT `iss` claim exactly, including any realm path.
+This setting works independently of the audience check.
+
+For providers such as Keycloak that put `typ: Bearer` in the token payload,
+enable **Require a Bearer access token** on the issuer. For example, in JCasC:
+
+```yaml
+security:
+  jwtBearer:
+    issuers:
+      - jwksUrl: "https://idp.example/realms/builds/protocol/openid-connect/certs"
+        expectedIssuer: "https://idp.example/realms/builds"
+        allowedAudience: "jenkins-api"
+        requireBearerAccessToken: true
+        protectedPaths: "/**/api/**,/job/**/buildWithParameters"
+```
+
+With this option enabled, the issuer and audience settings are required.
+The token must contain a nonempty subject, a future expiration time and
+`typ: Bearer` in the payload. A future `nbf` also prevents acceptance.
+The JOSE header type is independent of the payload claim.
+
+Each matching issuer checks its own claims and signature. If paths overlap,
+any matching issuer can authenticate the request, so enable this option on
+all issuers for paths that should only accept these tokens.
+If none accepts a supplied Bearer token and any matching issuer requires
+one, Jenkins returns HTTP 401. Resources with OAuth metadata keep their
+existing challenge. Requests without a Bearer header still use the normal
+Jenkins authentication flow.
+
+### Upgrade note for overlapping issuer paths
+
+Earlier versions could authenticate a POST using the signature from one
+matching issuer and the claims accepted by another. This no longer works,
+even if both new settings are unset. Check that a single matching issuer
+accepts both the signature and the claims for each token you use.
+
+The HTTP authentication scheme is case-insensitive. If a Bearer token is
+ignored and Jenkins falls back to an existing session, the usual CSRF
+crumb requirement still applies to POST requests.
 
 ## Groups from the security realm
 

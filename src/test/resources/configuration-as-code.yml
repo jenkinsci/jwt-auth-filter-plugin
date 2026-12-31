@@ -11,6 +11,8 @@ security:
     issuers:
       - jwksUrl: "https://keycloak-casc-test.example.com/realms/jenkins/protocol/openid-connect/certs"
         allowedAudience: "jenkins-casc-test2"
+        expectedIssuer: "https://keycloak-casc-test.example.com/realms/jenkins"
+        requireBearerAccessToken: true
         protectedPaths: "/mcp/**"
         usernameClaim: "sub"
         nameClaim: "full_name"

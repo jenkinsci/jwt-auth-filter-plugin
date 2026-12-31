@@ -34,21 +34,20 @@ public class ProtectedResourceChallengeFilter implements HttpServletFilter {
             return false;
         }
 
-        String authHeader = httpRequest.getHeader("Authorization");
-        boolean hasBearerToken = authHeader != null && authHeader.startsWith(JwtBearerTokenFilter.BEARER_PREFIX);
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean hasBearerToken = JwtBearerTokenFilter.bearerToken(httpRequest) != null;
 
         if (hasBearerToken) {
             // JwtBearerTokenFilter (ordinal 200) already ran. If the token was valid it set a
             // JwtBearerTokenAuthentication in the security context — pass through in that case only.
-            if (auth instanceof JwtBearerTokenAuthentication && auth.isAuthenticated()) {
+            if (JwtBearerTokenFilter.authenticated(
+                    httpRequest, SecurityContextHolder.getContext().getAuthentication())) {
                 return false;
             }
             // Token was present but expired / invalid — re-challenge so the MCP client can refresh.
             LOG.debug(
                     "Bearer token on protected resource {} is invalid or expired — re-challenging",
                     httpRequest.getRequestURI());
-        } else if (auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)) {
+        } else if (alreadyAuthenticated()) {
             // Already authenticated by Jenkins (e.g. HTTP basic with username/API token or a session).
             // Invalid basic credentials are rejected by Jenkins before reaching this filter.
             return false;
@@ -72,6 +71,11 @@ public class ProtectedResourceChallengeFilter implements HttpServletFilter {
                 httpRequest.getRequestURI(),
                 metadataUrl);
         return true;
+    }
+
+    static boolean alreadyAuthenticated() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken);
     }
 
     private static String buildWwwAuthenticate(String metadataUrl, boolean invalidToken) {
