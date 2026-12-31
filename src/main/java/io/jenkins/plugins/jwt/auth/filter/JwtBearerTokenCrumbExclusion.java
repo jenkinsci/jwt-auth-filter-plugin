@@ -1,6 +1,7 @@
 package io.jenkins.plugins.jwt.auth.filter;
 
 import hudson.Extension;
+import hudson.ExtensionList;
 import hudson.security.csrf.CrumbExclusion;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -11,7 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A JWT bearer token that exclude requested from Crumb that contains a valid signed JWT token.
+ * Exempts POSTs authenticated by JWT or destined for a Bearer challenge from crumb validation.
  *
  * <p>Pinned to a higher-than-default ordinal so it runs before other {@link CrumbExclusion}s that may
  * consume the request themselves (notably the mcp-server {@code Endpoint}). Otherwise a competing
@@ -40,23 +41,21 @@ public class JwtBearerTokenCrumbExclusion extends CrumbExclusion {
             return false;
         }
 
-        // No Bearer token: return false so CrumbFilter runs normal CSRF validation exactly once.
-        // Metadata-backed resources must continue through the chain to issue an OIDC challenge.
-        String authHeader = httpRequest.getHeader("Authorization");
-        boolean hasBearerToken = authHeader != null && authHeader.startsWith(JwtBearerTokenFilter.BEARER_PREFIX);
-        if (!hasBearerToken) {
-            if (config.isProtectedResource(requestURI, httpRequest.getContextPath())) {
-                LOG.trace(
-                        "Request URI '{}' is a protected resource without a bearer token; driving chain for OIDC challenge",
-                        requestURI);
-                chain.doFilter(httpRequest, httpResponse);
-                return true;
+        String token = JwtBearerTokenFilter.bearerToken(httpRequest);
+        boolean metadata = config.isProtectedResource(requestURI, httpRequest.getContextPath());
+        if (token == null) {
+            if (!metadata || ProtectedResourceChallengeFilter.alreadyAuthenticated()) {
+                return false;
             }
-            return false;
+        } else if (!metadata) {
+            var validation =
+                    ExtensionList.lookupSingleton(JwtBearerTokenFilter.class).validate(httpRequest, config, token);
+            if (validation.authentication() == null && !validation.strict()) {
+                // The JWT filter will fall back to Jenkins authentication, possibly an existing session.
+                return false;
+            }
         }
 
-        // JwtBearerTokenFilter checks the claims and signature together for each matching issuer.
-        // Forward even malformed tokens so that the appropriate filter can issue a challenge.
         chain.doFilter(httpRequest, httpResponse);
         return true;
     }

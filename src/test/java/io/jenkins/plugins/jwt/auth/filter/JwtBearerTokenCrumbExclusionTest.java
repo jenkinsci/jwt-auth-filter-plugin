@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import hudson.security.ACL;
 import hudson.security.FullControlOnceLoggedInAuthorizationStrategy;
 import hudson.security.csrf.CrumbExclusion;
 import jakarta.servlet.FilterChain;
@@ -18,6 +19,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import jenkins.model.Jenkins;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.TestExtension;
@@ -123,9 +125,10 @@ class JwtBearerTokenCrumbExclusionTest {
         HttpServletResponse response = fakeResponse();
         FilterChain chain = (req, resp) -> chainCalls.incrementAndGet();
 
-        boolean handled = new JwtBearerTokenCrumbExclusion().process(request, response, chain);
-
-        assertTrue(handled, "A protected resource without a bearer token must be handled for the OIDC challenge.");
+        try (var ignored = ACL.as2(Jenkins.ANONYMOUS2)) {
+            boolean handled = new JwtBearerTokenCrumbExclusion().process(request, response, chain);
+            assertTrue(handled, "A protected resource without a bearer token must be handled for the OIDC challenge.");
+        }
         assertEquals(1, chainCalls.get(), "The protected-resource request must be passed down the chain once.");
     }
 
@@ -188,7 +191,7 @@ class JwtBearerTokenCrumbExclusionTest {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
         if (bearerToken != null) {
-            requestBuilder.header("Authorization", "Bearer " + bearerToken);
+            requestBuilder.header("Authorization", "bEaReR " + bearerToken);
         }
         return httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
     }

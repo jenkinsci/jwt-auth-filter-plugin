@@ -56,6 +56,7 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
     private static final Logger LOG = LoggerFactory.getLogger(JwtBearerTokenFilter.class);
 
     public static final String BEARER_PREFIX = "Bearer ";
+    private static final String VALIDATION = JwtBearerTokenFilter.class.getName() + ".validation";
     private static final long DEFAULT_CLOCK_SKEW_SECONDS = 60;
 
     // JWKS Cache configuration
@@ -63,44 +64,68 @@ public class JwtBearerTokenFilter implements HttpServletFilter {
     private static final Cache<String, JWKSet> JWKS_CACHE =
             Caffeine.newBuilder().expireAfterWrite(JWKS_CACHE_EXPIRATION).build();
 
+    // Only the scheme is case-insensitive. An empty Bearer credential is still an authentication attempt.
+    static String bearerToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if ("Bearer".equalsIgnoreCase(header)) {
+            return "";
+        }
+        if (header == null || !header.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
+            return null;
+        }
+        int start = BEARER_PREFIX.length();
+        while (start < header.length() && header.charAt(start) == ' ') {
+            start++;
+        }
+        return header.substring(start);
+    }
+
+    record Validation(Authentication authentication, boolean strict) {}
+
+    // CrumbFilter runs before the plugin filters. Reuse its decision so a POST cannot fall back
+    // to session authentication after skipping the crumb, or run user lookup and updates twice.
+    Validation validate(HttpServletRequest request, JwtBearerTokenFilterConfiguration config, String token) {
+        if (request.getAttribute(VALIDATION) instanceof Validation validation) {
+            return validation;
+        }
+        List<Issuer> matchingIssuers = config.getIssuers().stream()
+                .filter(issuer -> issuer.matchesPath(request.getRequestURI()))
+                .toList();
+        if (matchingIssuers.isEmpty()) {
+            return new Validation(null, false);
+        }
+        var validation = new Validation(
+                validateJwtToken(token, matchingIssuers),
+                matchingIssuers.stream().anyMatch(Issuer::isRequireBearerAccessToken));
+        request.setAttribute(VALIDATION, validation);
+        return validation;
+    }
+
+    static boolean authenticated(HttpServletRequest request, Authentication auth) {
+        return request.getAttribute(VALIDATION) instanceof Validation validation
+                && auth != null
+                && validation.authentication() == auth
+                && auth.isAuthenticated();
+    }
+
     @Override
     public boolean handle(HttpServletRequest httpRequest, HttpServletResponse httpResponse)
             throws IOException, ServletException {
-
         String requestURI = httpRequest.getRequestURI();
-
         JwtBearerTokenFilterConfiguration config = JwtBearerTokenFilterConfiguration.getInstance();
-        if (!config.anyMatch(requestURI)) {
-            LOG.trace("Request URI '{}' does not match any protected paths - skipping JWT filter", requestURI);
+        String token = bearerToken(httpRequest);
+        if (token == null) {
             return false;
         }
-
-        // Check if this is an API request with Bearer token
-        // If not, just continue the filters
-        String authHeader = httpRequest.getHeader("Authorization");
-        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
-            return false;
-        }
-
-        LOG.trace("Processing JWT Bearer token for: {}", requestURI);
-
-        // Extract and validate JWT token
-        String token = authHeader.substring(BEARER_PREFIX.length());
-        List<Issuer> matchingIssuers = config.getIssuers().stream()
-                .filter(issuer -> issuer.matchesPath(requestURI))
-                .toList();
-        Authentication authentication = validateJwtToken(token, matchingIssuers);
-
+        Validation validation = validate(httpRequest, config, token);
+        Authentication authentication = validation.authentication();
         if (authentication != null) {
-
-            // Set authentication context
             SecurityContextHolder.getContext().setAuthentication(authentication);
             LOG.info("JWT Bearer token authenticated user '{}' for path '{}'", authentication.getName(), requestURI);
             return false; // Continue filter chain
         }
 
-        if (matchingIssuers.stream().anyMatch(Issuer::isRequireBearerAccessToken)
-                && !config.isProtectedResource(requestURI, httpRequest.getContextPath())) {
+        if (validation.strict() && !config.isProtectedResource(requestURI, httpRequest.getContextPath())) {
             httpResponse.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             httpResponse.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
             httpResponse.setContentType("application/json;charset=UTF-8");

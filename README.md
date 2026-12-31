@@ -119,6 +119,17 @@ one, Jenkins returns HTTP 401. Resources with OAuth metadata keep their
 existing challenge. Requests without a Bearer header still use the normal
 Jenkins authentication flow.
 
+### Upgrade note for overlapping issuer paths
+
+Earlier versions could authenticate a POST using the signature from one
+matching issuer and the claims accepted by another. This no longer works,
+even if both new settings are unset. Check that a single matching issuer
+accepts both the signature and the claims for each token you use.
+
+The HTTP authentication scheme is case-insensitive. If a Bearer token is
+ignored and Jenkins falls back to an existing session, the usual CSRF
+crumb requirement still applies to POST requests.
+
 ## Groups from the security realm
 
 Some identity providers cannot put the groups of the user in the token. For example, Google ID tokens have no groups claim.

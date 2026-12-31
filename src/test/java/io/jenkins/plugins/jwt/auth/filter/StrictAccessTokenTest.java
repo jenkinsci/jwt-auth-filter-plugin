@@ -33,6 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import jenkins.model.Jenkins;
 import jenkins.security.ApiTokenProperty;
+import org.htmlunit.HttpMethod;
+import org.htmlunit.WebRequest;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
@@ -71,24 +73,72 @@ class StrictAccessTokenTest {
         return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    @Test
-    void validatesAccessTokensAndPreservesUserPermissionsAndApiTokens(JenkinsRule rule) throws Exception {
-        var key = new RSAKeyGenerator(2048).keyID("signing-key").generate();
-        var otherKey = new RSAKeyGenerator(2048).keyID("other-key").generate();
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    private void serveKeys(HttpServer server, String path, RSAKey key) {
         byte[] jwks = new JWKSet(key.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
-        server.createContext("/keys", exchange -> {
+        server.createContext(path, exchange -> {
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, jwks.length);
             exchange.getResponseBody().write(jwks);
             exchange.close();
         });
-        byte[] otherJwks = new JWKSet(otherKey.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
-        server.createContext("/other-keys", exchange -> {
-            exchange.sendResponseHeaders(200, otherJwks.length);
-            exchange.getResponseBody().write(otherJwks);
-            exchange.close();
-        });
+    }
+
+    @Test
+    void sessionFallbackRequiresCrumbAndStrictModeChallengesMixedCaseBearer(JenkinsRule rule) throws Exception {
+        var key = new RSAKeyGenerator(2048).keyID("signing-key").generate();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        serveKeys(server, "/keys", key);
+        server.start();
+        try {
+            var issuer = new Issuer("http://127.0.0.1:" + server.getAddress().getPort() + "/keys", AUDIENCE, "/**");
+            issuer.setExpectedIssuer(ISSUER);
+            var config = JwtBearerTokenFilterConfiguration.getInstance();
+            config.setIssuers(List.of(issuer));
+            rule.jenkins.setSecurityRealm(rule.createDummySecurityRealm());
+            rule.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                    .grant(Jenkins.ADMINISTER)
+                    .everywhere()
+                    .to("alice", "bob"));
+            var job = rule.createFreeStyleProject("probe");
+            var client = rule.createWebClient().login("bob");
+            var who = new WebRequest(
+                    rule.getURL().toURI().resolve("whoAmI/api/json").toURL());
+            var build = new WebRequest(
+                    rule.getURL().toURI().resolve("job/probe/build").toURL(), HttpMethod.POST);
+            String wrongIssuer = token(key, b -> b.issuer("https://wrong.example"));
+            who.setAdditionalHeader("Authorization", "Bearer " + wrongIssuer);
+            assertTrue(client.loadWebResponse(who).getContentAsString().contains("\"name\":\"bob\""));
+            for (String header : List.of("Bearer " + wrongIssuer, "bEaReR malformed")) {
+                build.setAdditionalHeader("Authorization", header);
+                assertEquals(403, client.loadWebResponse(build).getStatusCode());
+            }
+            rule.waitUntilNoActivity();
+            assertNull(job.getLastBuild());
+
+            issuer.setRequireBearerAccessToken(true);
+            who.setAdditionalHeader("Authorization", "bearer malformed");
+            assertEquals(401, client.loadWebResponse(who).getStatusCode());
+            var resource = new ProtectedResourceMetadata("/whoAmI/api/json");
+            resource.setAuthorizationServer(ISSUER);
+            config.setProtectedResources(List.of(resource));
+            var challenge = client.loadWebResponse(who);
+            assertEquals(401, challenge.getStatusCode());
+            assertTrue(challenge.getResponseHeaderValue("WWW-Authenticate").contains("resource_metadata="));
+            assertTrue(challenge.getContentAsString().contains("invalid_token"));
+            who.setAdditionalHeader("Authorization", "bEaReR " + token(key, b -> {}));
+            assertTrue(client.loadWebResponse(who).getContentAsString().contains("\"name\":\"alice\""));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void validatesAccessTokensAndPreservesUserPermissionsAndApiTokens(JenkinsRule rule) throws Exception {
+        var key = new RSAKeyGenerator(2048).keyID("signing-key").generate();
+        var otherKey = new RSAKeyGenerator(2048).keyID("other-key").generate();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        serveKeys(server, "/keys", key);
+        serveKeys(server, "/other-keys", otherKey);
         server.start();
         try {
             var issuer = new Issuer("http://127.0.0.1:" + server.getAddress().getPort() + "/keys", AUDIENCE, "/**");
@@ -132,7 +182,7 @@ class StrictAccessTokenTest {
             var who = request(rule, "whoAmI/api/json", "Bearer " + valid, false);
             assertEquals(200, who.statusCode());
             assertTrue(who.body().contains("\"name\":\"alice\""));
-            var build = request(rule, "job/probe/buildWithParameters?TASK=probe", "Bearer " + valid, true);
+            var build = request(rule, "job/probe/buildWithParameters?TASK=probe", "bEaReR " + valid, true);
             assertEquals(201, build.statusCode(), build.body());
             rule.waitUntilNoActivity();
             assertEquals(1, job.getLastBuild().getNumber());
